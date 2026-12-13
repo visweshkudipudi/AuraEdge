@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -40,27 +41,27 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "AuraEdge v2"
+            text = "AuraEdge v3"
             textSize = 28f
             setTextColor(Color.WHITE)
         }
 
         val subtitle = TextView(this).apply {
-            text = "Edge & Camera Cutout Music Visualizer"
+            text = "Custom Neon Edge, Cutout & Power Glow"
             textSize = 14f
             setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, 6, 0, 28)
+            setPadding(0, 6, 0, 24)
         }
 
         statusText = TextView(this).apply {
             text = if (EdgeOverlayService.isRunning) {
-                "Status: Active — Tune sliders live below!"
+                "Status: Active — Live controls & power surge ready"
             } else {
-                "Status: Ready — Tap Start or use Quick Settings Tile"
+                "Status: Ready — Tap Start Glow or use Quick Settings"
             }
             textSize = 13f
             setTextColor(Color.parseColor("#38BDF8"))
-            setPadding(0, 0, 0, 28)
+            setPadding(0, 0, 0, 24)
         }
 
         // Start / Stop Row
@@ -69,7 +70,7 @@ class MainActivity : AppCompatActivity() {
             val p = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 28) }
+            ).apply { setMargins(0, 0, 0, 24) }
             layoutParams = p
         }
 
@@ -84,14 +85,18 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Grant Audio permission first", Toast.LENGTH_SHORT).show()
                 return@createButton
             }
+            EdgeConfig.wasRunning = true
+            EdgeConfig.save(this)
             ContextCompat.startForegroundService(this, Intent(this, EdgeOverlayService::class.java))
-            statusText.text = "Status: Active — Tune sliders live below!"
+            statusText.text = "Status: Active — Live controls & power surge ready"
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { setMargins(0, 0, 12, 0) }
         }
 
         val btnStop = createButton("Stop", "#334155", 12, 0) {
+            EdgeConfig.wasRunning = false
+            EdgeConfig.save(this)
             stopService(Intent(this, EdgeOverlayService::class.java))
             statusText.text = "Status: Stopped"
         }.apply {
@@ -102,38 +107,52 @@ class MainActivity : AppCompatActivity() {
         actionRow.addView(btnStart)
         actionRow.addView(btnStop)
 
-        // Behavior Toggles Card
+        // Smart & Power Events Card
         val toggleCard = createCard()
-        toggleCard.addView(createSectionHeader("Smart Behavior"))
+        toggleCard.addView(createSectionHeader("Smart & Power Glow"))
 
-        val switchAutoHide = Switch(this).apply {
-            text = "Auto-Hide Glow When Music Pauses"
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            isChecked = EdgeConfig.autoHidePaused
-            setPadding(0, 12, 0, 16)
-            setOnCheckedChangeListener { _, checked ->
+        toggleCard.addView(
+            createSwitchRow("Auto-Hide Glow When Music Pauses", EdgeConfig.autoHidePaused) { checked ->
                 EdgeConfig.autoHidePaused = checked
-                EdgeConfig.save(this@MainActivity)
+                EdgeConfig.save(this)
             }
-        }
-
-        val switchCameraRing = Switch(this).apply {
-            text = "Punch-Hole Camera Cutout Ring"
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            isChecked = EdgeConfig.cameraRingEnabled
-            setPadding(0, 12, 0, 8)
-            setOnCheckedChangeListener { _, checked ->
+        )
+        toggleCard.addView(
+            createSwitchRow("Punch-Hole Camera Cutout Ring", EdgeConfig.cameraRingEnabled) { checked ->
                 EdgeConfig.cameraRingEnabled = checked
-                EdgeConfig.save(this@MainActivity)
+                EdgeConfig.save(this)
             }
-        }
+        )
+        toggleCard.addView(
+            createSwitchRow("Charging Cable Emerald Surge", EdgeConfig.chargingSurgeEnabled) { checked ->
+                EdgeConfig.chargingSurgeEnabled = checked
+                EdgeConfig.save(this)
+            }
+        )
+        toggleCard.addView(
+            createSwitchRow("Low-Battery Red Pulse (< 15%)", EdgeConfig.lowBatteryPulseEnabled) { checked ->
+                EdgeConfig.lowBatteryPulseEnabled = checked
+                EdgeConfig.save(this)
+            }
+        )
+        toggleCard.addView(
+            createSwitchRow("Auto-Start After Phone Reboot", EdgeConfig.autoStartBoot) { checked ->
+                EdgeConfig.autoStartBoot = checked
+                EdgeConfig.save(this)
+            }
+        )
 
-        toggleCard.addView(switchAutoHide)
-        toggleCard.addView(switchCameraRing)
+        toggleCard.addView(
+            createButton("Preview Charging Surge (4s)", "#065F46", 0, 0) {
+                if (!EdgeOverlayService.isRunning) {
+                    Toast.makeText(this, "Tap Start Glow first to preview", Toast.LENGTH_SHORT).show()
+                } else {
+                    EdgeOverlayService.triggerChargingPreview()
+                }
+            }
+        )
 
-        // Live Sliders Card
+        // Live Screen & Camera Fit Card
         val sliderCard = createCard()
         sliderCard.addView(createSectionHeader("Live Screen & Camera Fit"))
 
@@ -168,9 +187,9 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // Themes Card
+        // Built-In Themes Card
         val themeCard = createCard()
-        themeCard.addView(createSectionHeader("Neon Color Themes"))
+        themeCard.addView(createSectionHeader("Preset Neon Themes"))
 
         val themeNames = listOf(
             "Cyan & Purple Neon",
@@ -183,10 +202,54 @@ class MainActivity : AppCompatActivity() {
                 createButton(name, "#1E293B", 0, 0) {
                     EdgeConfig.themeIndex = index
                     EdgeConfig.save(this)
-                    Toast.makeText(this, "Theme: $name", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Applied: $name", Toast.LENGTH_SHORT).show()
                 }
             )
         }
+
+        // Custom Gradient Builder Card
+        val customCard = createCard()
+        customCard.addView(createSectionHeader("Custom Color Gradient Mixer"))
+
+        customCard.addView(
+            createSwitchRow("Use 3 Colors (Off = 2-Color Gradient)", EdgeConfig.useThreeColors) { checked ->
+                EdgeConfig.useThreeColors = checked
+                EdgeConfig.themeIndex = 4
+                EdgeConfig.save(this)
+            }
+        )
+
+        customCard.addView(
+            createHueRow("Color 1", EdgeConfig.customHue1) { hue ->
+                EdgeConfig.customHue1 = hue
+                EdgeConfig.themeIndex = 4
+                EdgeConfig.save(this)
+            }
+        )
+
+        customCard.addView(
+            createHueRow("Color 2", EdgeConfig.customHue2) { hue ->
+                EdgeConfig.customHue2 = hue
+                EdgeConfig.themeIndex = 4
+                EdgeConfig.save(this)
+            }
+        )
+
+        customCard.addView(
+            createHueRow("Color 3", EdgeConfig.customHue3) { hue ->
+                EdgeConfig.customHue3 = hue
+                EdgeConfig.themeIndex = 4
+                EdgeConfig.save(this)
+            }
+        )
+
+        customCard.addView(
+            createButton("Activate Custom Gradient", "#4C1D95", 0, 0) {
+                EdgeConfig.themeIndex = 4
+                EdgeConfig.save(this)
+                Toast.makeText(this, "Applied Custom Gradient!", Toast.LENGTH_SHORT).show()
+            }
+        )
 
         // Permissions Card
         val permCard = createCard()
@@ -224,6 +287,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(toggleCard)
         root.addView(sliderCard)
         root.addView(themeCard)
+        root.addView(customCard)
         root.addView(permCard)
 
         scroll.addView(root)
@@ -241,7 +305,7 @@ class MainActivity : AppCompatActivity() {
             val params = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 28) }
+            ).apply { setMargins(0, 0, 0, 24) }
             layoutParams = params
         }
     }
@@ -251,7 +315,26 @@ class MainActivity : AppCompatActivity() {
             this.text = text
             textSize = 15f
             setTextColor(Color.parseColor("#A78BFA"))
-            setPadding(0, 0, 0, 16)
+            setPadding(0, 0, 0, 14)
+        }
+    }
+
+    private fun createSwitchRow(
+        label: String,
+        initial: Boolean,
+        onToggle: (Boolean) -> Unit
+    ): Switch {
+        return Switch(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            isChecked = initial
+            setPadding(0, 12, 0, 14)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnCheckedChangeListener { _, checked -> onToggle(checked) }
         }
     }
 
@@ -264,7 +347,7 @@ class MainActivity : AppCompatActivity() {
     ): LinearLayout {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 8, 0, 18)
+            setPadding(0, 6, 0, 16)
         }
 
         val valueLabel = TextView(this).apply {
@@ -294,6 +377,92 @@ class MainActivity : AppCompatActivity() {
         return container
     }
 
+    private fun createHueRow(
+        label: String,
+        initialHue: Float,
+        onHueSelected: (Float) -> Unit
+    ): LinearLayout {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 8, 0, 18)
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 10)
+        }
+
+        val swatch = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.HSVToColor(floatArrayOf(initialHue, 0.95f, 1.0f)))
+            }
+            layoutParams = LinearLayout.LayoutParams(44, 44).apply {
+                setMargins(0, 0, 16, 0)
+            }
+        }
+
+        val titleView = TextView(this).apply {
+            text = "$label (${initialHue.toInt()}°)"
+            textSize = 13f
+            setTextColor(Color.parseColor("#E2E8F0"))
+        }
+
+        headerRow.addView(swatch)
+        headerRow.addView(titleView)
+
+        val seekBar = SeekBar(this).apply {
+            max = 360
+            progress = initialHue.toInt().coerceIn(0, 360)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val h = progress.toFloat()
+                    titleView.text = "$label (${progress}°)"
+                    (swatch.background as? GradientDrawable)?.setColor(
+                        Color.HSVToColor(floatArrayOf(h, 0.95f, 1.0f))
+                    )
+                    if (fromUser) onHueSelected(h)
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 10, 0, 0)
+        }
+
+        val quickHues = listOf(0f, 45f, 130f, 180f, 220f, 280f, 330f)
+        quickHues.forEach { qHue ->
+            val chip = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.HSVToColor(floatArrayOf(qHue, 0.95f, 1.0f)))
+                }
+                layoutParams = LinearLayout.LayoutParams(48, 48).apply {
+                    setMargins(0, 0, 16, 0)
+                }
+                setOnClickListener {
+                    seekBar.progress = qHue.toInt()
+                    titleView.text = "$label (${qHue.toInt()}°)"
+                    (swatch.background as? GradientDrawable)?.setColor(
+                        Color.HSVToColor(floatArrayOf(qHue, 0.95f, 1.0f))
+                    )
+                    onHueSelected(qHue)
+                }
+            }
+            chipRow.addView(chip)
+        }
+
+        container.addView(headerRow)
+        container.addView(seekBar)
+        container.addView(chipRow)
+        return container
+    }
+
     private fun createButton(
         label: String,
         bgHex: String,
@@ -310,11 +479,11 @@ class MainActivity : AppCompatActivity() {
                 setColor(Color.parseColor(bgHex))
                 cornerRadius = 24f
             }
-            setPadding(28, 24, 28, 24)
+            setPadding(28, 22, 28, 22)
             val params = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(leftMargin, 0, rightMargin, 16) }
+            ).apply { setMargins(leftMargin, 0, rightMargin, 14) }
             layoutParams = params
             setOnClickListener { onClick() }
         }
