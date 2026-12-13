@@ -21,6 +21,7 @@ import android.graphics.RectF
 import android.graphics.SweepGradient
 import android.media.AudioManager
 import android.media.audiofx.Visualizer
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -41,7 +42,15 @@ object EdgeConfig {
     @Volatile var cameraRingEnabled: Boolean = true
     @Volatile var cameraY: Float = 68f
     @Volatile var cameraRadius: Float = 34f
+    @Volatile var chargingSurgeEnabled: Boolean = true
+    @Volatile var lowBatteryPulseEnabled: Boolean = true
+    @Volatile var autoStartBoot: Boolean = true
+    @Volatile var wasRunning: Boolean = false
     @Volatile var themeIndex: Int = 0
+    @Volatile var customHue1: Float = 175f
+    @Volatile var customHue2: Float = 285f
+    @Volatile var customHue3: Float = 330f
+    @Volatile var useThreeColors: Boolean = true
 
     val themes = listOf(
         intArrayOf(
@@ -72,12 +81,27 @@ object EdgeConfig {
         )
     )
 
+    private fun customColors(): IntArray {
+        val c1 = Color.HSVToColor(floatArrayOf(customHue1, 0.95f, 1.0f))
+        val c2 = Color.HSVToColor(floatArrayOf(customHue2, 0.95f, 1.0f))
+        return if (useThreeColors) {
+            val c3 = Color.HSVToColor(floatArrayOf(customHue3, 0.95f, 1.0f))
+            intArrayOf(c1, c2, c3, c1)
+        } else {
+            intArrayOf(c1, c2, c1)
+        }
+    }
+
     fun currentColors(): IntArray {
-        return themes[themeIndex.coerceIn(0, themes.lastIndex)]
+        return if (themeIndex == 4) {
+            customColors()
+        } else {
+            themes[themeIndex.coerceIn(0, themes.lastIndex)]
+        }
     }
 
     fun load(context: Context) {
-        val prefs = context.getSharedPreferences("auraedge_v2_prefs", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences("auraedge_v3_prefs", Context.MODE_PRIVATE)
         cornerRadius = prefs.getFloat("cornerRadius", 115f)
         strokeWidth = prefs.getFloat("strokeWidth", 12f)
         spinSpeed = prefs.getFloat("spinSpeed", 4f)
@@ -85,11 +109,19 @@ object EdgeConfig {
         cameraRingEnabled = prefs.getBoolean("cameraRingEnabled", true)
         cameraY = prefs.getFloat("cameraY", 68f)
         cameraRadius = prefs.getFloat("cameraRadius", 34f)
+        chargingSurgeEnabled = prefs.getBoolean("chargingSurgeEnabled", true)
+        lowBatteryPulseEnabled = prefs.getBoolean("lowBatteryPulseEnabled", true)
+        autoStartBoot = prefs.getBoolean("autoStartBoot", true)
+        wasRunning = prefs.getBoolean("wasRunning", false)
         themeIndex = prefs.getInt("themeIndex", 0)
+        customHue1 = prefs.getFloat("customHue1", 175f)
+        customHue2 = prefs.getFloat("customHue2", 285f)
+        customHue3 = prefs.getFloat("customHue3", 330f)
+        useThreeColors = prefs.getBoolean("useThreeColors", true)
     }
 
     fun save(context: Context) {
-        context.getSharedPreferences("auraedge_v2_prefs", Context.MODE_PRIVATE).edit()
+        context.getSharedPreferences("auraedge_v3_prefs", Context.MODE_PRIVATE).edit()
             .putFloat("cornerRadius", cornerRadius)
             .putFloat("strokeWidth", strokeWidth)
             .putFloat("spinSpeed", spinSpeed)
@@ -97,8 +129,44 @@ object EdgeConfig {
             .putBoolean("cameraRingEnabled", cameraRingEnabled)
             .putFloat("cameraY", cameraY)
             .putFloat("cameraRadius", cameraRadius)
+            .putBoolean("chargingSurgeEnabled", chargingSurgeEnabled)
+            .putBoolean("lowBatteryPulseEnabled", lowBatteryPulseEnabled)
+            .putBoolean("autoStartBoot", autoStartBoot)
+            .putBoolean("wasRunning", wasRunning)
             .putInt("themeIndex", themeIndex)
+            .putFloat("customHue1", customHue1)
+            .putFloat("customHue2", customHue2)
+            .putFloat("customHue3", customHue3)
+            .putBoolean("useThreeColors", useThreeColors)
             .apply()
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_BOOT_COMPLETED ||
+            action == "android.intent.action.QUICKBOOT_POWERON"
+        ) {
+            EdgeConfig.load(context)
+            if (EdgeConfig.autoStartBoot && EdgeConfig.wasRunning) {
+                val hasOverlay = Settings.canDrawOverlays(context)
+                val hasAudio = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+
+                if (hasOverlay && hasAudio) {
+                    try {
+                        ContextCompat.startForegroundService(
+                            context,
+                            Intent(context, EdgeOverlayService::class.java)
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -111,7 +179,10 @@ class EdgeTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        EdgeConfig.load(this)
         if (EdgeOverlayService.isRunning) {
+            EdgeConfig.wasRunning = false
+            EdgeConfig.save(this)
             stopService(Intent(this, EdgeOverlayService::class.java))
             qsTile?.state = Tile.STATE_INACTIVE
             qsTile?.updateTile()
@@ -123,6 +194,8 @@ class EdgeTileService : TileService() {
             ) == PackageManager.PERMISSION_GRANTED
 
             if (hasOverlay && hasAudio) {
+                EdgeConfig.wasRunning = true
+                EdgeConfig.save(this)
                 ContextCompat.startForegroundService(
                     this,
                     Intent(this, EdgeOverlayService::class.java)
@@ -162,14 +235,21 @@ class EdgeOverlayService : Service() {
 
     companion object {
         @Volatile var isRunning: Boolean = false
+        @Volatile private var chargingPulseUntil: Long = 0L
+
+        fun triggerChargingPreview() {
+            chargingPulseUntil = System.currentTimeMillis() + 4000L
+        }
     }
 
     private lateinit var windowManager: WindowManager
     private lateinit var edgeView: EdgeVisualizerView
     private var visualizer: Visualizer? = null
     private var isScreenOn = true
+    @Volatile private var lowBatteryPulseUntil: Long = 0L
+    private var lastLowBatAlertTime: Long = 0L
 
-    private val screenReceiver = object : BroadcastReceiver() {
+    private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
@@ -179,6 +259,30 @@ class EdgeOverlayService : Service() {
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenOn = true
                     edgeView.visibility = View.VISIBLE
+                }
+                Intent.ACTION_POWER_CONNECTED -> {
+                    if (EdgeConfig.chargingSurgeEnabled) {
+                        chargingPulseUntil = System.currentTimeMillis() + 4500L
+                    }
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    chargingPulseUntil = 0L
+                }
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                    val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                        status == BatteryManager.BATTERY_STATUS_FULL
+                    val pct = if (scale > 0) (level * 100) / scale else 100
+
+                    if (!isCharging && pct in 1..15 && EdgeConfig.lowBatteryPulseEnabled) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastLowBatAlertTime > 180_000L) {
+                            lastLowBatAlertTime = now
+                            lowBatteryPulseUntil = now + 3500L
+                        }
+                    }
                 }
             }
         }
@@ -215,12 +319,15 @@ class EdgeOverlayService : Service() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
         }
         ContextCompat.registerReceiver(
             this,
-            screenReceiver,
+            systemReceiver,
             filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
+            ContextCompat.RECEIVER_EXPORTED
         )
 
         setupAudioVisualizer()
@@ -238,8 +345,8 @@ class EdgeOverlayService : Service() {
         }
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("AuraEdge v2 Active")
-            .setContentText("Edge & camera cutout visualizer running")
+            .setContentTitle("AuraEdge v3 Active")
+            .setContentText("Beat, cutout & power visualizer running")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
             .build()
@@ -300,7 +407,7 @@ class EdgeOverlayService : Service() {
         } catch (_: Exception) {
         }
         try {
-            unregisterReceiver(screenReceiver)
+            unregisterReceiver(systemReceiver)
         } catch (_: Exception) {
         }
         if (::edgeView.isInitialized) {
@@ -333,6 +440,20 @@ class EdgeOverlayService : Service() {
         private var phase = 0f
         private val audioManager = context.getSystemService(AUDIO_SERVICE) as AudioManager
 
+        private val chargingColors = intArrayOf(
+            Color.parseColor("#00E676"),
+            Color.parseColor("#76FF03"),
+            Color.parseColor("#FFD600"),
+            Color.parseColor("#00E676")
+        )
+
+        private val lowBatColors = intArrayOf(
+            Color.parseColor("#FF1744"),
+            Color.parseColor("#FF5252"),
+            Color.parseColor("#D50000"),
+            Color.parseColor("#FF1744")
+        )
+
         fun updateBeatLevel(level: Float) {
             rawBeat = level
         }
@@ -341,11 +462,16 @@ class EdgeOverlayService : Service() {
             super.onDraw(canvas)
             if (!isScreenOn) return
 
+            val now = System.currentTimeMillis()
+            val isChargingSurge = now < chargingPulseUntil
+            val isLowBatSurge = !isChargingSurge && now < lowBatteryPulseUntil
+            val isEventSurge = isChargingSurge || isLowBatSurge
+
             val musicPlaying = audioManager.isMusicActive
             val isActiveAudio = musicPlaying || rawBeat > 0.03f
             phase += 0.14f
 
-            val targetVis = if (EdgeConfig.autoHidePaused && !isActiveAudio) 0f else 1f
+            val targetVis = if (EdgeConfig.autoHidePaused && !isActiveAudio && !isEventSurge) 0f else 1f
             visibilityAlpha += (targetVis - visibilityAlpha) * 0.12f
 
             if (visibilityAlpha < 0.01f) {
@@ -354,15 +480,21 @@ class EdgeOverlayService : Service() {
             }
 
             val targetBeat = when {
+                isEventSurge -> 0.75f + 0.35f * sin(phase * 1.4f).toFloat()
                 rawBeat > 0.03f -> rawBeat
                 musicPlaying -> 0.45f + 0.35f * sin(phase).toFloat()
                 else -> 0.08f
             }
             smoothBeat += (targetBeat - smoothBeat) * 0.25f
 
+            val colors = when {
+                isChargingSurge -> chargingColors
+                isLowBatSurge -> lowBatColors
+                else -> EdgeConfig.currentColors()
+            }
+
             val w = width.toFloat()
             val h = height.toFloat()
-            val colors = EdgeConfig.currentColors()
             val radius = EdgeConfig.cornerRadius
             val baseStroke = EdgeConfig.strokeWidth + (smoothBeat * 14f)
 
