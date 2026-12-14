@@ -1,6 +1,7 @@
 package com.viswesh.auraedge
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,8 +18,11 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.SweepGradient
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.media.audiofx.Visualizer
 import android.os.BatteryManager
@@ -32,6 +36,7 @@ import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
 object EdgeConfig {
@@ -43,6 +48,10 @@ object EdgeConfig {
     @Volatile var cameraY: Float = 68f
     @Volatile var cameraRadius: Float = 34f
     @Volatile var chargingSurgeEnabled: Boolean = true
+    @Volatile var chakraLockScreenOnly: Boolean = true
+    @Volatile var chakraSpeed: Float = 13f
+    @Volatile var chakraRadius: Float = 165f
+    @Volatile var chakraVerticalPct: Float = 52f
     @Volatile var lowBatteryPulseEnabled: Boolean = true
     @Volatile var autoStartBoot: Boolean = true
     @Volatile var wasRunning: Boolean = false
@@ -110,6 +119,10 @@ object EdgeConfig {
         cameraY = prefs.getFloat("cameraY", 68f)
         cameraRadius = prefs.getFloat("cameraRadius", 34f)
         chargingSurgeEnabled = prefs.getBoolean("chargingSurgeEnabled", true)
+        chakraLockScreenOnly = prefs.getBoolean("chakraLockScreenOnly", true)
+        chakraSpeed = prefs.getFloat("chakraSpeed", 13f)
+        chakraRadius = prefs.getFloat("chakraRadius", 165f)
+        chakraVerticalPct = prefs.getFloat("chakraVerticalPct", 52f)
         lowBatteryPulseEnabled = prefs.getBoolean("lowBatteryPulseEnabled", true)
         autoStartBoot = prefs.getBoolean("autoStartBoot", true)
         wasRunning = prefs.getBoolean("wasRunning", false)
@@ -130,6 +143,10 @@ object EdgeConfig {
             .putFloat("cameraY", cameraY)
             .putFloat("cameraRadius", cameraRadius)
             .putBoolean("chargingSurgeEnabled", chargingSurgeEnabled)
+            .putBoolean("chakraLockScreenOnly", chakraLockScreenOnly)
+            .putFloat("chakraSpeed", chakraSpeed)
+            .putFloat("chakraRadius", chakraRadius)
+            .putFloat("chakraVerticalPct", chakraVerticalPct)
             .putBoolean("lowBatteryPulseEnabled", lowBatteryPulseEnabled)
             .putBoolean("autoStartBoot", autoStartBoot)
             .putBoolean("wasRunning", wasRunning)
@@ -235,10 +252,10 @@ class EdgeOverlayService : Service() {
 
     companion object {
         @Volatile var isRunning: Boolean = false
-        @Volatile private var chargingPulseUntil: Long = 0L
+        @Volatile private var previewUntil: Long = 0L
 
         fun triggerChargingPreview() {
-            chargingPulseUntil = System.currentTimeMillis() + 4000L
+            previewUntil = System.currentTimeMillis() + 8000L
         }
     }
 
@@ -246,6 +263,8 @@ class EdgeOverlayService : Service() {
     private lateinit var edgeView: EdgeVisualizerView
     private var visualizer: Visualizer? = null
     private var isScreenOn = true
+    @Volatile private var isDeviceCharging = false
+    @Volatile private var batteryPercent = 85
     @Volatile private var lowBatteryPulseUntil: Long = 0L
     private var lastLowBatAlertTime: Long = 0L
 
@@ -261,22 +280,24 @@ class EdgeOverlayService : Service() {
                     edgeView.visibility = View.VISIBLE
                 }
                 Intent.ACTION_POWER_CONNECTED -> {
-                    if (EdgeConfig.chargingSurgeEnabled) {
-                        chargingPulseUntil = System.currentTimeMillis() + 4500L
-                    }
+                    isDeviceCharging = true
+                    isScreenOn = true
+                    edgeView.visibility = View.VISIBLE
                 }
                 Intent.ACTION_POWER_DISCONNECTED -> {
-                    chargingPulseUntil = 0L
+                    isDeviceCharging = false
                 }
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                     val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
                     val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                    val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                         status == BatteryManager.BATTERY_STATUS_FULL
-                    val pct = if (scale > 0) (level * 100) / scale else 100
+                    isDeviceCharging = charging
+                    val pct = if (scale > 0 && level >= 0) (level * 100) / scale else batteryPercent
+                    batteryPercent = pct.coerceIn(1, 100)
 
-                    if (!isCharging && pct in 1..15 && EdgeConfig.lowBatteryPulseEnabled) {
+                    if (!charging && pct in 1..15 && EdgeConfig.lowBatteryPulseEnabled) {
                         val now = System.currentTimeMillis()
                         if (now - lastLowBatAlertTime > 180_000L) {
                             lastLowBatAlertTime = now
@@ -345,8 +366,8 @@ class EdgeOverlayService : Service() {
         }
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("AuraEdge v3 Active")
-            .setContentText("Beat, cutout & power visualizer running")
+            .setContentTitle("AuraEdge Active")
+            .setContentText("SuperVOOC Bhoochakram & edge visualizer running")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
             .build()
@@ -430,21 +451,73 @@ class EdgeOverlayService : Service() {
         private val camCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
         }
+
+        // Bhoochakram Paints
+        private val chakraHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val chakraOuterGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+        private val chakraOuterCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+        private val chakraPetalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val coreFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val pctTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            color = Color.WHITE
+        }
+        private val voocBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+        }
+
         private val matrix = Matrix()
         private val camMatrix = Matrix()
+        private val chakraMatrix = Matrix()
+        private val chakraReverseMatrix = Matrix()
         private val rect = RectF()
+        private val chakraArcRect = RectF()
+
         private var rotationAngle = 0f
+        private var chakraAngle = 0f
         private var rawBeat = 0f
         private var smoothBeat = 0f
         private var visibilityAlpha = 1f
+        private var chakraAlpha = 0f
         private var phase = 0f
-        private val audioManager = context.getSystemService(AUDIO_SERVICE) as AudioManager
 
-        private val chargingColors = intArrayOf(
+        private val audioManager = context.getSystemService(AUDIO_SERVICE) as AudioManager
+        private val keyguardManager = context.getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+
+        private val bhoochakramColors = intArrayOf(
+            Color.parseColor("#FF1744"), // Vivid Crimson
+            Color.parseColor("#FF9100"), // Fire Orange
+            Color.parseColor("#FFEA00"), // Gold Yellow
+            Color.parseColor("#00E676"), // SuperVOOC Emerald
+            Color.parseColor("#00E5FF"), // Electric Cyan
+            Color.parseColor("#D500F9"), // Neon Magenta
+            Color.parseColor("#FF1744")
+        )
+
+        private val sparkPalette = intArrayOf(
+            Color.parseColor("#FF1744"),
+            Color.parseColor("#FFEA00"),
             Color.parseColor("#00E676"),
-            Color.parseColor("#76FF03"),
-            Color.parseColor("#FFD600"),
-            Color.parseColor("#00E676")
+            Color.parseColor("#00E5FF"),
+            Color.parseColor("#FF4081"),
+            Color.parseColor("#FFFFFF")
         )
 
         private val lowBatColors = intArrayOf(
@@ -463,24 +536,35 @@ class EdgeOverlayService : Service() {
             if (!isScreenOn) return
 
             val now = System.currentTimeMillis()
-            val isChargingSurge = now < chargingPulseUntil
-            val isLowBatSurge = !isChargingSurge && now < lowBatteryPulseUntil
-            val isEventSurge = isChargingSurge || isLowBatSurge
+            val isPreview = now < previewUntil
+            val isLocked = keyguardManager.isKeyguardLocked
+
+            val showChakraTarget = EdgeConfig.chargingSurgeEnabled && (
+                isPreview || (isDeviceCharging && (!EdgeConfig.chakraLockScreenOnly || isLocked))
+            )
+            chakraAlpha += ((if (showChakraTarget) 1f else 0f) - chakraAlpha) * 0.14f
+
+            val isChargingEdge = EdgeConfig.chargingSurgeEnabled && (isDeviceCharging || isPreview)
+            val isLowBatSurge = !isChargingEdge && now < lowBatteryPulseUntil
 
             val musicPlaying = audioManager.isMusicActive
             val isActiveAudio = musicPlaying || rawBeat > 0.03f
             phase += 0.14f
 
-            val targetVis = if (EdgeConfig.autoHidePaused && !isActiveAudio && !isEventSurge) 0f else 1f
+            val targetVis = if (EdgeConfig.autoHidePaused && !isActiveAudio && !isChargingEdge && !isLowBatSurge) {
+                0f
+            } else {
+                1f
+            }
             visibilityAlpha += (targetVis - visibilityAlpha) * 0.12f
 
-            if (visibilityAlpha < 0.01f) {
+            if (visibilityAlpha < 0.01f && chakraAlpha < 0.01f) {
                 postInvalidateDelayed(90L)
                 return
             }
 
             val targetBeat = when {
-                isEventSurge -> 0.75f + 0.35f * sin(phase * 1.4f).toFloat()
+                isChargingEdge || isLowBatSurge -> 0.70f + 0.30f * sin(phase * 1.3f).toFloat()
                 rawBeat > 0.03f -> rawBeat
                 musicPlaying -> 0.45f + 0.35f * sin(phase).toFloat()
                 else -> 0.08f
@@ -488,7 +572,7 @@ class EdgeOverlayService : Service() {
             smoothBeat += (targetBeat - smoothBeat) * 0.25f
 
             val colors = when {
-                isChargingSurge -> chargingColors
+                isChargingEdge -> bhoochakramColors
                 isLowBatSurge -> lowBatColors
                 else -> EdgeConfig.currentColors()
             }
@@ -499,48 +583,170 @@ class EdgeOverlayService : Service() {
             val baseStroke = EdgeConfig.strokeWidth + (smoothBeat * 14f)
 
             rotationAngle = (rotationAngle + EdgeConfig.spinSpeed + smoothBeat * 3.5f) % 360f
+            chakraAngle = (chakraAngle + EdgeConfig.chakraSpeed) % 360f
 
             // 1. Outer Screen Edge Glow
-            val edgeGradient = SweepGradient(w / 2f, h / 2f, colors, null)
-            matrix.setRotate(rotationAngle, w / 2f, h / 2f)
-            edgeGradient.setLocalMatrix(matrix)
+            if (visibilityAlpha >= 0.01f) {
+                val edgeGradient = SweepGradient(w / 2f, h / 2f, colors, null)
+                matrix.setRotate(rotationAngle, w / 2f, h / 2f)
+                edgeGradient.setLocalMatrix(matrix)
 
-            glowPaint.shader = edgeGradient
-            glowPaint.strokeWidth = baseStroke * 2.2f
-            glowPaint.alpha = ((85 + smoothBeat * 110) * visibilityAlpha).toInt().coerceIn(0, 220)
-            val glowInset = glowPaint.strokeWidth / 2f
-            rect.set(glowInset, glowInset, w - glowInset, h - glowInset)
-            canvas.drawRoundRect(rect, radius, radius, glowPaint)
+                glowPaint.shader = edgeGradient
+                glowPaint.strokeWidth = baseStroke * 2.2f
+                glowPaint.alpha = ((85 + smoothBeat * 110) * visibilityAlpha).toInt().coerceIn(0, 220)
+                val glowInset = glowPaint.strokeWidth / 2f
+                rect.set(glowInset, glowInset, w - glowInset, h - glowInset)
+                canvas.drawRoundRect(rect, radius, radius, glowPaint)
 
-            corePaint.shader = edgeGradient
-            corePaint.strokeWidth = baseStroke * 0.65f
-            corePaint.alpha = ((165 + smoothBeat * 90) * visibilityAlpha).toInt().coerceIn(0, 255)
-            val coreInset = corePaint.strokeWidth / 2f
-            rect.set(coreInset, coreInset, w - coreInset, h - coreInset)
-            canvas.drawRoundRect(rect, radius, radius, corePaint)
+                corePaint.shader = edgeGradient
+                corePaint.strokeWidth = baseStroke * 0.65f
+                corePaint.alpha = ((165 + smoothBeat * 90) * visibilityAlpha).toInt().coerceIn(0, 255)
+                val coreInset = corePaint.strokeWidth / 2f
+                rect.set(coreInset, coreInset, w - coreInset, h - coreInset)
+                canvas.drawRoundRect(rect, radius, radius, corePaint)
 
-            // 2. Punch-Hole Camera Cutout Visualizer Ring
-            if (EdgeConfig.cameraRingEnabled) {
-                val cx = w / 2f
-                val cy = EdgeConfig.cameraY
-                val camR = EdgeConfig.cameraRadius + (smoothBeat * 7f)
+                // 2. Punch-Hole Camera Cutout Visualizer Ring
+                if (EdgeConfig.cameraRingEnabled) {
+                    val cxCam = w / 2f
+                    val cyCam = EdgeConfig.cameraY
+                    val camR = EdgeConfig.cameraRadius + (smoothBeat * 7f)
 
-                val camGradient = SweepGradient(cx, cy, colors, null)
-                camMatrix.setRotate((-rotationAngle * 1.5f) % 360f, cx, cy)
-                camGradient.setLocalMatrix(camMatrix)
+                    val camGradient = SweepGradient(cxCam, cyCam, colors, null)
+                    camMatrix.setRotate((-rotationAngle * 1.5f) % 360f, cxCam, cyCam)
+                    camGradient.setLocalMatrix(camMatrix)
 
-                camGlowPaint.shader = camGradient
-                camGlowPaint.strokeWidth = (5f + smoothBeat * 7f) * 2.2f
-                camGlowPaint.alpha = ((95 + smoothBeat * 110) * visibilityAlpha).toInt().coerceIn(0, 225)
-                canvas.drawCircle(cx, cy, camR, camGlowPaint)
+                    camGlowPaint.shader = camGradient
+                    camGlowPaint.strokeWidth = (5f + smoothBeat * 7f) * 2.2f
+                    camGlowPaint.alpha = ((95 + smoothBeat * 110) * visibilityAlpha).toInt().coerceIn(0, 225)
+                    canvas.drawCircle(cxCam, cyCam, camR, camGlowPaint)
 
-                camCorePaint.shader = camGradient
-                camCorePaint.strokeWidth = 3f + smoothBeat * 4f
-                camCorePaint.alpha = ((180 + smoothBeat * 75) * visibilityAlpha).toInt().coerceIn(0, 255)
-                canvas.drawCircle(cx, cy, camR, camCorePaint)
+                    camCorePaint.shader = camGradient
+                    camCorePaint.strokeWidth = 3f + smoothBeat * 4f
+                    camCorePaint.alpha = ((180 + smoothBeat * 75) * visibilityAlpha).toInt().coerceIn(0, 255)
+                    canvas.drawCircle(cxCam, cyCam, camR, camCorePaint)
+                }
+            }
+
+            // 3. SuperVOOC Colorful Bhoochakram Charging Wheel
+            if (chakraAlpha >= 0.01f) {
+                drawBhoochakramWheel(canvas, w / 2f, h * (EdgeConfig.chakraVerticalPct / 100f))
             }
 
             postInvalidateOnAnimation()
+        }
+
+        private fun drawBhoochakramWheel(canvas: Canvas, cx: Float, cy: Float) {
+            val pulse = 1f + 0.04f * sin(phase * 1.6f).toFloat()
+            val outerR = EdgeConfig.chakraRadius * pulse
+
+            // Ambient radial backlight behind the wheel
+            val haloR = outerR * 1.65f
+            chakraHaloPaint.shader = RadialGradient(
+                cx,
+                cy,
+                haloR,
+                intArrayOf(
+                    Color.argb((120 * chakraAlpha).toInt(), 0, 230, 118),
+                    Color.argb((75 * chakraAlpha).toInt(), 213, 0, 249),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0.25f, 0.65f, 1.0f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, haloR, chakraHaloPaint)
+
+            // Tangential Bhoochakram Firework Sparks (36 spinning spark trails)
+            val sparkCount = 36
+            for (i in 0 until sparkCount) {
+                val deg = (i * (360f / sparkCount) + chakraAngle) % 360f
+                val rad = deg * (Math.PI / 180.0)
+                val cosA = cos(rad).toFloat()
+                val sinA = sin(rad).toFloat()
+
+                // Tangent vector (perpendicular to radius in spin direction)
+                val tanX = -sinA
+                val tanY = cosA
+
+                val life = ((phase * 0.65f + i * 0.29f) % 1f)
+                val travel = life * (outerR * 0.68f)
+                val radialDrift = life * (outerR * 0.16f)
+
+                val rimX = cx + outerR * cosA
+                val rimY = cy + outerR * sinA
+
+                val headX = rimX + tanX * travel + cosA * radialDrift
+                val headY = rimY + tanY * travel + sinA * radialDrift
+
+                val tailTravel = (travel - outerR * 0.18f).coerceAtLeast(0f)
+                val tailRadial = (radialDrift - outerR * 0.04f).coerceAtLeast(0f)
+                val tailX = rimX + tanX * tailTravel + cosA * tailRadial
+                val tailY = rimY + tanY * tailTravel + sinA * tailRadial
+
+                sparkPaint.color = sparkPalette[i % sparkPalette.size]
+                sparkPaint.strokeWidth = (5.5f * (1f - life * 0.6f)).coerceAtLeast(1.5f)
+                sparkPaint.alpha = ((1f - life) * 245f * chakraAlpha).toInt().coerceIn(0, 255)
+                canvas.drawLine(tailX, tailY, headX, headY, sparkPaint)
+            }
+
+            // Counter-spinning 12 colorful Bhoochakram spiral flame blades
+            val petalCount = 12
+            val petalR = outerR * 0.90f
+            chakraArcRect.set(cx - petalR, cy - petalR, cx + petalR, cy + petalR)
+            for (i in 0 until petalCount) {
+                val startDeg = (i * 30f - chakraAngle * 1.45f) % 360f
+                chakraPetalPaint.color = sparkPalette[i % sparkPalette.size]
+                chakraPetalPaint.strokeWidth = 9f
+                chakraPetalPaint.alpha = (210 * chakraAlpha).toInt().coerceIn(0, 255)
+                canvas.drawArc(chakraArcRect, startDeg, 16f, false, chakraPetalPaint)
+            }
+
+            // Primary high-speed spinning Bhoochakram outer ring
+            val outerSweep = SweepGradient(cx, cy, bhoochakramColors, null)
+            chakraMatrix.setRotate(chakraAngle * 1.8f, cx, cy)
+            outerSweep.setLocalMatrix(chakraMatrix)
+
+            chakraOuterGlowPaint.shader = outerSweep
+            chakraOuterGlowPaint.strokeWidth = 24f
+            chakraOuterGlowPaint.alpha = (165 * chakraAlpha).toInt().coerceIn(0, 220)
+            canvas.drawCircle(cx, cy, outerR, chakraOuterGlowPaint)
+
+            chakraOuterCorePaint.shader = outerSweep
+            chakraOuterCorePaint.strokeWidth = 7f
+            chakraOuterCorePaint.alpha = (250 * chakraAlpha).toInt().coerceIn(0, 255)
+            canvas.drawCircle(cx, cy, outerR, chakraOuterCorePaint)
+
+            // Inner counter-rotating SuperVOOC turbine ring
+            val innerR = outerR * 0.74f
+            val innerSweep = SweepGradient(cx, cy, bhoochakramColors, null)
+            chakraReverseMatrix.setRotate((-chakraAngle * 2.2f) % 360f, cx, cy)
+            innerSweep.setLocalMatrix(chakraReverseMatrix)
+
+            chakraOuterCorePaint.shader = innerSweep
+            chakraOuterCorePaint.strokeWidth = 5f
+            chakraOuterCorePaint.alpha = (230 * chakraAlpha).toInt().coerceIn(0, 255)
+            chakraArcRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
+            for (seg in 0 until 6) {
+                canvas.drawArc(chakraArcRect, seg * 60f - chakraAngle, 38f, false, chakraOuterCorePaint)
+            }
+
+            // Center dark glass core + Battery Percentage + SUPERVOOC label
+            val coreR = outerR * 0.62f
+            coreFillPaint.color = Color.argb((220 * chakraAlpha).toInt().coerceIn(0, 235), 8, 12, 22)
+            canvas.drawCircle(cx, cy, coreR, coreFillPaint)
+
+            chakraOuterCorePaint.shader = outerSweep
+            chakraOuterCorePaint.strokeWidth = 3f
+            chakraOuterCorePaint.alpha = (210 * chakraAlpha).toInt().coerceIn(0, 255)
+            canvas.drawCircle(cx, cy, coreR, chakraOuterCorePaint)
+
+            pctTextPaint.textSize = outerR * 0.34f
+            pctTextPaint.alpha = (255 * chakraAlpha).toInt().coerceIn(0, 255)
+            canvas.drawText("$batteryPercent%", cx, cy + (outerR * 0.04f), pctTextPaint)
+
+            voocBadgePaint.textSize = outerR * 0.115f
+            voocBadgePaint.color = Color.parseColor("#00F5D4")
+            voocBadgePaint.alpha = (245 * chakraAlpha).toInt().coerceIn(0, 255)
+            canvas.drawText("⚡ SUPERVOOC", cx, cy + (outerR * 0.25f), voocBadgePaint)
         }
     }
 }
