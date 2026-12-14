@@ -37,6 +37,9 @@ import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -357,6 +360,19 @@ class ChargingLockActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         EdgeConfig.load(this)
 
+        // True full-screen edge-to-edge into display cutout and behind system bars
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -377,6 +393,7 @@ class ChargingLockActivity : AppCompatActivity() {
 
         lockView = LockChakraView(this)
         setContentView(lockView)
+        hideSystemBars()
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
@@ -384,6 +401,20 @@ class ChargingLockActivity : AppCompatActivity() {
             addAction(Intent.ACTION_BATTERY_CHANGED)
         }
         ContextCompat.registerReceiver(this, lockReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemBars()
+        }
+    }
+
+    private fun hideSystemBars() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
     override fun onDestroy() {
@@ -397,6 +428,8 @@ class ChargingLockActivity : AppCompatActivity() {
     inner class LockChakraView(context: Context) : View(context) {
         private val edgeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val edgeCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val camGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val camCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             color = Color.WHITE
@@ -411,6 +444,7 @@ class ChargingLockActivity : AppCompatActivity() {
             color = Color.parseColor("#64748B")
         }
         private val edgeMatrix = Matrix()
+        private val camMatrix = Matrix()
         private val rect = RectF()
         private var edgeAngle = 0f
         private var chakraAngle = 0f
@@ -431,7 +465,7 @@ class ChargingLockActivity : AppCompatActivity() {
             edgeAngle = (edgeAngle + EdgeConfig.spinSpeed + 2.5f) % 360f
             chakraAngle = (chakraAngle + EdgeConfig.chakraSpeed) % 360f
 
-            // Outer Bhoochakram edge border
+            // Outer Bhoochakram edge border hugging full physical screen
             val sweep = SweepGradient(w / 2f, h / 2f, BhoochakramRenderer.bhoochakramColors, null)
             edgeMatrix.setRotate(edgeAngle, w / 2f, h / 2f)
             sweep.setLocalMatrix(edgeMatrix)
@@ -453,10 +487,25 @@ class ChargingLockActivity : AppCompatActivity() {
             rect.set(cInset, cInset, w - cInset, h - cInset)
             canvas.drawRoundRect(rect, radius, radius, edgeCorePaint)
 
-            // Punch-hole camera ring
+            // Punch-hole camera ring aligned to physical cutout
             if (EdgeConfig.cameraRingEnabled) {
-                edgeCorePaint.strokeWidth = 5f
-                canvas.drawCircle(w / 2f, EdgeConfig.cameraY, EdgeConfig.cameraRadius + 4f, edgeCorePaint)
+                val cxCam = w / 2f
+                val cyCam = EdgeConfig.cameraY
+                val camR = EdgeConfig.cameraRadius + 4f
+
+                val camSweep = SweepGradient(cxCam, cyCam, BhoochakramRenderer.bhoochakramColors, null)
+                camMatrix.setRotate((-edgeAngle * 1.5f) % 360f, cxCam, cyCam)
+                camSweep.setLocalMatrix(camMatrix)
+
+                camGlowPaint.shader = camSweep
+                camGlowPaint.strokeWidth = 14f
+                camGlowPaint.alpha = 175
+                canvas.drawCircle(cxCam, cyCam, camR, camGlowPaint)
+
+                camCorePaint.shader = camSweep
+                camCorePaint.strokeWidth = 5f
+                camCorePaint.alpha = 250
+                canvas.drawCircle(cxCam, cyCam, camR, camCorePaint)
             }
 
             // Top Lock-Screen Clock & Date
@@ -479,7 +528,7 @@ class ChargingLockActivity : AppCompatActivity() {
 
             // Bottom dismiss hint
             hintPaint.textSize = w * 0.032f
-            canvas.drawText("Tap anywhere or unlock to close", w / 2f, h * 0.92f, hintPaint)
+            canvas.drawText("Tap anywhere or unlock to close", w / 2f, h * 0.93f, hintPaint)
 
             postInvalidateOnAnimation()
         }
@@ -909,7 +958,7 @@ class EdgeOverlayService : Service() {
                 }
             }
 
-            // 3. SuperVOOC Colorful Bhoochakram Wheel (Unlocked 5s burst or continuous when toggle off)
+            // 3. SuperVOOC Colorful Bhoochakram Wheel
             if (chakraAlpha >= 0.01f) {
                 BhoochakramRenderer.drawWheel(
                     canvas = canvas,
