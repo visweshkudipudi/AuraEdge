@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,15 +22,28 @@ jobs:
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
 
       - name: Build Debug APK
         run: gradle assembleDebug
 
-      - name: Upload APK
+      - name: Prepare Release APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk AuraEdge-v3.5-b${{ github.run_number }}.apk
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: AuraEdge-v1-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v3.5.${{ github.run_number }}
+          name: AuraEdge v3.5 (Build ${{ github.run_number }})
+          body: |
+            Automated build of **AuraEdge** for Android.
+            - Download and install `AuraEdge-v3.5-b${{ github.run_number }}.apk` on Android 9+ devices.
+          files: AuraEdge-v3.5-b${{ github.run_number }}.apk
