@@ -41,13 +41,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "AuraEdge v3"
+            text = "AuraEdge v3.5"
             textSize = 28f
             setTextColor(Color.WHITE)
         }
 
         val subtitle = TextView(this).apply {
-            text = "Custom Neon Edge, Cutout & Power Glow"
+            text = "SuperVOOC Bhoochakram Lock Screen & Beat Glow"
             textSize = 14f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, 6, 0, 24)
@@ -55,7 +55,7 @@ class MainActivity : AppCompatActivity() {
 
         statusText = TextView(this).apply {
             text = if (EdgeOverlayService.isRunning) {
-                "Status: Active — Live controls & power surge ready"
+                "Status: Active — SuperVOOC Bhoochakram & edge ready"
             } else {
                 "Status: Ready — Tap Start Glow or use Quick Settings"
             }
@@ -88,7 +88,7 @@ class MainActivity : AppCompatActivity() {
             EdgeConfig.wasRunning = true
             EdgeConfig.save(this)
             ContextCompat.startForegroundService(this, Intent(this, EdgeOverlayService::class.java))
-            statusText.text = "Status: Active — Live controls & power surge ready"
+            statusText.text = "Status: Active — SuperVOOC Bhoochakram & edge ready"
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { setMargins(0, 0, 12, 0) }
@@ -107,12 +107,56 @@ class MainActivity : AppCompatActivity() {
         actionRow.addView(btnStart)
         actionRow.addView(btnStop)
 
+        // SuperVOOC Bhoochakram Charging Card
+        val voocCard = createCard()
+        voocCard.addView(createSectionHeader("SuperVOOC Bhoochakram Charging"))
+
+        voocCard.addView(
+            createSwitchRow("SuperVOOC Bhoochakram Circle", EdgeConfig.chargingSurgeEnabled) { checked ->
+                EdgeConfig.chargingSurgeEnabled = checked
+                EdgeConfig.save(this)
+            }
+        )
+        voocCard.addView(
+            createSwitchRow("Lock Screen Only (Hide Wheel When Unlocked)", EdgeConfig.chakraLockScreenOnly) { checked ->
+                EdgeConfig.chakraLockScreenOnly = checked
+                EdgeConfig.save(this)
+            }
+        )
+        voocCard.addView(
+            createSliderRow("Bhoochakram Spin Speed", 4, 24, EdgeConfig.chakraSpeed.toInt()) { v ->
+                EdgeConfig.chakraSpeed = v.toFloat()
+                EdgeConfig.save(this)
+            }
+        )
+        voocCard.addView(
+            createSliderRow("Bhoochakram Circle Size", 90, 280, EdgeConfig.chakraRadius.toInt()) { v ->
+                EdgeConfig.chakraRadius = v.toFloat()
+                EdgeConfig.save(this)
+            }
+        )
+        voocCard.addView(
+            createSliderRow("Vertical Screen Position (%)", 25, 80, EdgeConfig.chakraVerticalPct.toInt()) { v ->
+                EdgeConfig.chakraVerticalPct = v.toFloat()
+                EdgeConfig.save(this)
+            }
+        )
+        voocCard.addView(
+            createButton("Preview Bhoochakram Wheel (8s)", "#065F46", 0, 0) {
+                if (!EdgeOverlayService.isRunning) {
+                    Toast.makeText(this, "Tap Start Glow first to preview", Toast.LENGTH_SHORT).show()
+                } else {
+                    EdgeOverlayService.triggerChargingPreview()
+                }
+            }
+        )
+
         // Smart & Power Events Card
         val toggleCard = createCard()
-        toggleCard.addView(createSectionHeader("Smart & Power Glow"))
+        toggleCard.addView(createSectionHeader("Smart Behavior"))
 
         toggleCard.addView(
-            createSwitchRow("Auto-Hide Glow When Music Pauses", EdgeConfig.autoHidePaused) { checked ->
+            createSwitchRow("Auto-Hide Edge Glow When Music Pauses", EdgeConfig.autoHidePaused) { checked ->
                 EdgeConfig.autoHidePaused = checked
                 EdgeConfig.save(this)
             }
@@ -120,12 +164,6 @@ class MainActivity : AppCompatActivity() {
         toggleCard.addView(
             createSwitchRow("Punch-Hole Camera Cutout Ring", EdgeConfig.cameraRingEnabled) { checked ->
                 EdgeConfig.cameraRingEnabled = checked
-                EdgeConfig.save(this)
-            }
-        )
-        toggleCard.addView(
-            createSwitchRow("Charging Cable Emerald Surge", EdgeConfig.chargingSurgeEnabled) { checked ->
-                EdgeConfig.chargingSurgeEnabled = checked
                 EdgeConfig.save(this)
             }
         )
@@ -139,16 +177,6 @@ class MainActivity : AppCompatActivity() {
             createSwitchRow("Auto-Start After Phone Reboot", EdgeConfig.autoStartBoot) { checked ->
                 EdgeConfig.autoStartBoot = checked
                 EdgeConfig.save(this)
-            }
-        )
-
-        toggleCard.addView(
-            createButton("Preview Charging Surge (4s)", "#065F46", 0, 0) {
-                if (!EdgeOverlayService.isRunning) {
-                    Toast.makeText(this, "Tap Start Glow first to preview", Toast.LENGTH_SHORT).show()
-                } else {
-                    EdgeOverlayService.triggerChargingPreview()
-                }
             }
         )
 
@@ -169,7 +197,7 @@ class MainActivity : AppCompatActivity() {
             }
         )
         sliderCard.addView(
-            createSliderRow("Color Flow Speed", 1, 10, EdgeConfig.spinSpeed.toInt()) { v ->
+            createSliderRow("Edge Color Flow Speed", 1, 10, EdgeConfig.spinSpeed.toInt()) { v ->
                 EdgeConfig.spinSpeed = v.toFloat()
                 EdgeConfig.save(this)
             }
@@ -189,7 +217,7 @@ class MainActivity : AppCompatActivity() {
 
         // Built-In Themes Card
         val themeCard = createCard()
-        themeCard.addView(createSectionHeader("Preset Neon Themes"))
+        themeCard.addView(createSectionHeader("Preset Music Edge Themes"))
 
         val themeNames = listOf(
             "Cyan & Purple Neon",
@@ -284,6 +312,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(subtitle)
         root.addView(statusText)
         root.addView(actionRow)
+        root.addView(voocCard)
         root.addView(toggleCard)
         root.addView(sliderCard)
         root.addView(themeCard)
