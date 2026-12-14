@@ -41,7 +41,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "AuraEdge v3.5"
+            text = "AuraEdge v3.6"
             textSize = 28f
             setTextColor(Color.WHITE)
         }
@@ -55,7 +55,7 @@ class MainActivity : AppCompatActivity() {
 
         statusText = TextView(this).apply {
             text = if (EdgeOverlayService.isRunning) {
-                "Status: Active — SuperVOOC Bhoochakram & edge ready"
+                "Status: Active — Lock-screen Bhoochakram ready"
             } else {
                 "Status: Ready — Tap Start Glow or use Quick Settings"
             }
@@ -88,7 +88,7 @@ class MainActivity : AppCompatActivity() {
             EdgeConfig.wasRunning = true
             EdgeConfig.save(this)
             ContextCompat.startForegroundService(this, Intent(this, EdgeOverlayService::class.java))
-            statusText.text = "Status: Active — SuperVOOC Bhoochakram & edge ready"
+            statusText.text = "Status: Active — Lock-screen Bhoochakram ready"
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { setMargins(0, 0, 12, 0) }
@@ -142,12 +142,8 @@ class MainActivity : AppCompatActivity() {
             }
         )
         voocCard.addView(
-            createButton("Preview Bhoochakram Wheel (8s)", "#065F46", 0, 0) {
-                if (!EdgeOverlayService.isRunning) {
-                    Toast.makeText(this, "Tap Start Glow first to preview", Toast.LENGTH_SHORT).show()
-                } else {
-                    EdgeOverlayService.triggerChargingPreview()
-                }
+            createButton("Preview Lock-Screen Bhoochakram", "#065F46", 0, 0) {
+                startActivity(Intent(this, ChargingLockActivity::class.java))
             }
         )
 
@@ -168,7 +164,7 @@ class MainActivity : AppCompatActivity() {
             }
         )
         toggleCard.addView(
-            createSwitchRow("Low-Battery Red Pulse (< 15%)", EdgeConfig.lowBatteryPulseEnabled) { checked ->
+            createSwitchRow("Low-Battery Red Pulse (less than 15%)", EdgeConfig.lowBatteryPulseEnabled) { checked ->
                 EdgeConfig.lowBatteryPulseEnabled = checked
                 EdgeConfig.save(this)
             }
