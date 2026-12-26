@@ -8,13 +8,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-versionCode = 500 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
-versionName = "5.0"
         applicationId = "com.viswesh.auraedge"
         minSdk = 28
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 500 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
+        versionName = "5.0"
     }
 
     buildTypes {
