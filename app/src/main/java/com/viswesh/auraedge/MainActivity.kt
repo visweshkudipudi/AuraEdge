@@ -1,1083 +1,1280 @@
 package com.viswesh.auraedge
 
 import android.Manifest
-import android.content.ComponentName
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
+import android.view.ViewGroup
+import android.view.animation.AlphaAnimation
+import android.view.animation.Animation
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        private const val MODE_MUSIC = 0
+        private const val MODE_ALERT = 1
+        private const val MODE_PILL = 2
+        private const val MODE_WHEEL = 3
+
+        private const val REQ_AUDIO = 101
+        private const val REQ_NOTIF = 102
+
+        private const val DEFAULT_LABEL = "⚡ FAST CHARGING"
+    }
+
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var previewView: HybridPreviewView
-    private lateinit var tabContentHolder: FrameLayout
+    private lateinit var tabContent: FrameLayout
+    private lateinit var tabScroller: HorizontalScrollView
+    private lateinit var contentScroll: ScrollView
 
     private val tabButtons = mutableListOf<TextView>()
-    private val previewModeButtons = mutableListOf<TextView>()
-    private var activeTabIndex = 0
+    private val modeButtons = mutableListOf<TextView>()
 
-    private var permOverlayBadge: TextView? = null
-    private var permAudioBadge: TextView? = null
-    private var permNotifListenerBadge: TextView? = null
-    private var permPostNotifBadge: TextView? = null
+    private var activeTab = 0
+    private var previewMode = MODE_MUSIC
+
+    private var overlayBadge: TextView? = null
+    private var audioBadge: TextView? = null
+    private var listenerBadge: TextView? = null
+    private var postNotifBadge: TextView? = null
+
+    private val refreshRunnable = Runnable { refreshStatus() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         EdgeConfig.load(this)
+        activeTab = savedInstanceState?.getInt("tab") ?: 0
+        previewMode = savedInstanceState?.getInt("mode") ?: MODE_MUSIC
 
-        val rootContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#070A10"))
-            setPadding(38, 56, 38, 28)
-        }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = color("#070A10")
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = color("#070A10")
 
-        // 1. Top Header Bar
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(4, 0, 4, 14)
-        }
+        buildUi()
+    }
 
-        val titleText = TextView(this).apply {
-            text = "AuraEdge"
-            textSize = 26f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-        }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", activeTab)
+        outState.putInt("mode", previewMode)
+    }
 
-        val versionPill = TextView(this).apply {
-            text = "v4 HYBRID"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#00F5D4"))
-            setPadding(20, 8, 20, 8)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#11262E"))
-                cornerRadius = 999f
-                setStroke(2, Color.parseColor("#00F5D4"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(18, 0, 0, 0) }
-        }
-
-        headerRow.addView(titleText)
-        headerRow.addView(versionPill)
-
-        // Status Pill Row
-        val statusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(22, 14, 22, 14)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0E131F"))
-                cornerRadius = 24f
-                setStroke(2, Color.parseColor("#1E293B"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 18) }
-        }
-
-        statusDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(22, 22).apply {
-                setMargins(0, 0, 16, 0)
-            }
-        }
-
-        statusText = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#CBD5E1"))
-        }
-
-        statusRow.addView(statusDot)
-        statusRow.addView(statusText)
-
-        // Start / Stop Action Row
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 18) }
-        }
-
-        val btnStart = createActionButton("▶  Start Glow", "#7C3AED", "#A78BFA") {
-            if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "Grant Display Over Other Apps first", Toast.LENGTH_SHORT).show()
-                switchToTab(3)
-                return@createActionButton
-            }
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                Toast.makeText(this, "Grant Microphone Audio permission first", Toast.LENGTH_SHORT).show()
-                switchToTab(3)
-                return@createActionButton
-            }
-            EdgeConfig.wasRunning = true
-            EdgeConfig.save(this)
-            ContextCompat.startForegroundService(this, Intent(this, EdgeOverlayService::class.java))
-            refreshStatusUI()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f)
-                .apply { setMargins(0, 0, 12, 0) }
-        }
-
-        val btnStop = createActionButton("■  Stop", "#161E2E", "#334155") {
-            EdgeConfig.wasRunning = false
-            EdgeConfig.save(this)
-            stopService(Intent(this, EdgeOverlayService::class.java))
-            refreshStatusUI()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f)
-                .apply { setMargins(12, 0, 0, 0) }
-        }
-
-        actionRow.addView(btnStart)
-        actionRow.addView(btnStop)
-
-        // 2. Pinned Live Interactive Mini-Preview Deck
-        val previewCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(24, 20, 24, 20)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0D121D"))
-                cornerRadius = 32f
-                setStroke(2, Color.parseColor("#232F46"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 18) }
-        }
-
-        previewView = HybridPreviewView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(215, 385)
-        }
-
-        val previewControlsCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(26, 0, 0, 0)
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            )
-        }
-
-        val previewTitle = TextView(this).apply {
-            text = "LIVE STUDIO PREVIEW"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, 0, 0, 12)
-        }
-        previewControlsCol.addView(previewTitle)
-
-        val previewModes = listOf(
-            "Music Beat" to 0,
-            "Alert Flash" to 1,
-            "Charging Wheel" to 2
-        )
-        previewModes.forEach { (label, modeIdx) ->
-            val pill = TextView(this).apply {
-                text = label
-                textSize = 12.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(22, 14, 22, 14)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, 10) }
-                setOnClickListener {
-                    setPreviewMode(modeIdx)
-                }
-            }
-            previewModeButtons.add(pill)
-            previewControlsCol.addView(pill)
-        }
-
-        previewCard.addView(previewView)
-        previewCard.addView(previewControlsCol)
-
-        // 3. Segmented Hybrid Navigation Tabs
-        val tabScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 16) }
-        }
-
-        val tabRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-
-        val tabTitles = listOf(
-            "Fit & Edge",
-            "Alerts & Wake",
-            "Charging Wheel",
-            "Colors & Perms"
-        )
-        tabTitles.forEachIndexed { idx, title ->
-            val tabBtn = TextView(this).apply {
-                text = title
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(28, 16, 28, 16)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 12, 0) }
-                setOnClickListener { switchToTab(idx) }
-            }
-            tabButtons.add(tabBtn)
-            tabRow.addView(tabBtn)
-        }
-        tabScroll.addView(tabRow)
-
-        // 4. Scrollable Tab Content Area
-        val contentScroll = ScrollView(this).apply {
-            isFillViewport = true
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        }
-        tabContentHolder = FrameLayout(this)
-        contentScroll.addView(tabContentHolder)
-
-        rootContainer.addView(headerRow)
-        rootContainer.addView(statusRow)
-        rootContainer.addView(actionRow)
-        rootContainer.addView(previewCard)
-        rootContainer.addView(tabScroll)
-        rootContainer.addView(contentScroll)
-
-        setContentView(rootContainer)
-
-        setPreviewMode(0)
-        switchToTab(0)
-        refreshStatusUI()
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        buildUi()
     }
 
     override fun onResume() {
         super.onResume()
-        refreshStatusUI()
-        refreshPermissionBadges()
+        refreshStatus()
+        refreshBadges()
     }
 
-    private fun refreshStatusUI() {
-        val running = EdgeOverlayService.isRunning
-        statusDot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(if (running) Color.parseColor("#00E676") else Color.parseColor("#64748B"))
+    override fun onPause() {
+        super.onPause()
+        statusDot.removeCallbacks(refreshRunnable)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refreshBadges()
+        val denied = grantResults.isNotEmpty() && grantResults[0] != PackageManager.PERMISSION_GRANTED
+        val permission = permissions.firstOrNull() ?: return
+        if (denied && !ActivityCompat.shouldShowRequestPermissionRationale(this, permission)) {
+            toast("Enable it from App info → Permissions")
+            openAppInfo()
         }
-        statusText.text = if (running) {
-            if (isNotificationAccessEnabled()) {
-                "Active — Beat, Notification & Lock Wheel Armed"
-            } else {
-                "Active — Beat & Wheel Ready (Grant Alert Access in Tab 4)"
-            }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Layout
+    // ---------------------------------------------------------------------------------------------
+
+    private fun buildUi() {
+        tabButtons.clear()
+        modeButtons.clear()
+
+        val landscape =
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+        val root = LinearLayout(this).apply {
+            orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            setBackgroundColor(color("#070A10"))
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
+            )
+            v.setPadding(
+                bars.left + dp(14),
+                bars.top + dp(8),
+                bars.right + dp(14),
+                bars.bottom + dp(6)
+            )
+            insets
+        }
+
+        val topColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        topColumn.addView(buildHeader())
+        topColumn.addView(buildActionRow())
+        topColumn.addView(buildPreviewCard(landscape))
+
+        val bottomColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        bottomColumn.addView(buildTabBar())
+
+        contentScroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+        }
+        tabContent = FrameLayout(this)
+        contentScroll.addView(tabContent)
+        bottomColumn.addView(contentScroll, LinearLayout.LayoutParams(matchParent, 0, 1f))
+
+        if (landscape) {
+            val leftScroll = ScrollView(this)
+            leftScroll.addView(topColumn)
+            root.addView(
+                leftScroll,
+                LinearLayout.LayoutParams(0, matchParent, 0.9f).apply { rightMargin = dp(12) }
+            )
+            root.addView(bottomColumn, LinearLayout.LayoutParams(0, matchParent, 1.1f))
         } else {
-            "Standby — Tap Start Glow or use Quick Settings Tile"
+            root.addView(topColumn, LinearLayout.LayoutParams(matchParent, wrapContent))
+            root.addView(bottomColumn, LinearLayout.LayoutParams(matchParent, 0, 1f))
         }
+
+        setContentView(root)
+        ViewCompat.requestApplyInsets(root)
+
+        setPreviewMode(previewMode)
+        switchTab(activeTab)
+        refreshStatus()
+    }
+
+    private fun buildHeader(): View {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(makeText("AuraEdge", 24f, "#FFFFFF", true))
+
+        val pill = makeText("v5.0 FINAL", 10f, "#00F5D4", true).apply {
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            background = rounded("#11262E", 999, "#00F5D4")
+        }
+        titleRow.addView(
+            pill,
+            LinearLayout.LayoutParams(wrapContent, wrapContent).apply { leftMargin = dp(10) }
+        )
+
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(3), 0, 0)
+        }
+        statusDot = View(this)
+        statusRow.addView(
+            statusDot,
+            LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(8) }
+        )
+        statusText = makeText("", 11.5f, "#CBD5E1")
+        statusRow.addView(statusText)
+
+        header.addView(titleRow)
+        header.addView(statusRow)
+        return header
+    }
+
+    private fun buildActionRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        val start = makeButton("▶  Start Glow", "#7C3AED", "#A78BFA") { startGlow() }
+        val stop = makeButton("■  Stop", "#161E2E", "#334155") { stopGlow() }
+        row.addView(
+            start,
+            LinearLayout.LayoutParams(0, dp(42), 1.4f).apply { rightMargin = dp(8) }
+        )
+        row.addView(stop, LinearLayout.LayoutParams(0, dp(42), 0.8f))
+        return row
+    }
+
+    private fun buildPreviewCard(landscape: Boolean): View {
+        val screenHeightDp = resources.configuration.screenHeightDp
+        val previewHeightDp = if (landscape) {
+            (screenHeightDp * 0.45f).toInt().coerceIn(140, 240)
+        } else {
+            (screenHeightDp * 0.27f).toInt().coerceIn(160, 250)
+        }
+        val previewWidthDp = previewHeightDp * 0.49f
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = rounded("#0D121D", 18, "#232F46")
+        }
+        card.layoutParams = LinearLayout.LayoutParams(matchParent, wrapContent).apply {
+            bottomMargin = dp(8)
+        }
+
+        previewView = HybridPreviewView(this)
+        card.addView(
+            previewView,
+            LinearLayout.LayoutParams(dp(previewWidthDp), dp(previewHeightDp))
+        )
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, 0, 0)
+        }
+        column.addView(makeText("LIVE PREVIEW", 10.5f, "#94A3B8", true))
+
+        val modes = listOf("Music", "Alert", "Pill", "Wheel")
+        var line: LinearLayout? = null
+        modes.forEachIndexed { index, name ->
+            if (index % 2 == 0) {
+                line = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(8), 0, 0)
+                }
+                column.addView(line)
+            }
+            val button = makeText(name, 12f, "#94A3B8", true).apply {
+                gravity = Gravity.CENTER
+                isClickable = true
+                setOnClickListener { setPreviewMode(index) }
+            }
+            modeButtons.add(button)
+            line?.addView(
+                button,
+                LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                    if (index % 2 == 0) rightMargin = dp(8)
+                }
+            )
+        }
+
+        card.addView(column, LinearLayout.LayoutParams(0, wrapContent, 1f))
+        return card
+    }
+
+    private fun buildTabBar(): View {
+        tabScroller = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 0, 0, dp(8))
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val titles = listOf(
+            "Fit & Edge",
+            "Styles & Audio",
+            "Alerts & Pill",
+            "Charging Wheel",
+            "Colors & Perms"
+        )
+        titles.forEachIndexed { index, title ->
+            val button = makeText(title, 12.5f, "#94A3B8", true).apply {
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                setOnClickListener {
+                    switchTab(index)
+                    contentScroll.scrollTo(0, 0)
+                }
+            }
+            tabButtons.add(button)
+            row.addView(
+                button,
+                LinearLayout.LayoutParams(wrapContent, wrapContent).apply { rightMargin = dp(7) }
+            )
+        }
+        tabScroller.addView(row)
+        return tabScroller
     }
 
     private fun setPreviewMode(mode: Int) {
-        previewView.previewMode = mode
-        previewModeButtons.forEachIndexed { idx, btn ->
-            val selected = idx == mode
-            btn.setTextColor(if (selected) Color.WHITE else Color.parseColor("#94A3B8"))
-            btn.background = GradientDrawable().apply {
-                setColor(if (selected) Color.parseColor("#25324B") else Color.parseColor("#131A29"))
-                cornerRadius = 18f
-                if (selected) setStroke(2, Color.parseColor("#38BDF8"))
-            }
+        previewMode = mode
+        previewView.mode = mode
+        modeButtons.forEachIndexed { index, button ->
+            val selected = index == mode
+            button.setTextColor(color(if (selected) "#FFFFFF" else "#94A3B8"))
+            button.background = rounded(
+                if (selected) "#25324B" else "#131A29",
+                11,
+                if (selected) "#38BDF8" else "#1E293B"
+            )
         }
     }
 
-    private fun switchToTab(index: Int) {
-        activeTabIndex = index
-        tabButtons.forEachIndexed { idx, btn ->
-            val selected = idx == index
-            btn.setTextColor(if (selected) Color.WHITE else Color.parseColor("#94A3B8"))
-            btn.background = GradientDrawable().apply {
-                setColor(if (selected) Color.parseColor("#7C3AED") else Color.parseColor("#111724"))
-                cornerRadius = 999f
-                setStroke(2, if (selected) Color.parseColor("#C4B5FD") else Color.parseColor("#1E293B"))
-            }
+    private fun switchTab(index: Int) {
+        activeTab = index
+        tabButtons.forEachIndexed { i, button ->
+            val selected = i == index
+            button.setTextColor(color(if (selected) "#FFFFFF" else "#94A3B8"))
+            button.background = rounded(
+                if (selected) "#7C3AED" else "#111724",
+                999,
+                if (selected) "#C4B5FD" else "#1E293B"
+            )
+        }
+        val selectedButton = tabButtons[index]
+        tabScroller.post {
+            tabScroller.smoothScrollTo((selectedButton.left - dp(24)).coerceAtLeast(0), 0)
         }
 
-        tabContentHolder.removeAllViews()
-        val panel = when (index) {
-            0 -> buildFitAndEdgeTab()
-            1 -> buildAlertsAndWakeTab()
-            2 -> buildChargingWheelTab()
-            else -> buildColorsAndPermsTab()
-        }
-        tabContentHolder.addView(panel)
-        if (index == 3) {
-            refreshPermissionBadges()
-        }
+        overlayBadge = null
+        audioBadge = null
+        listenerBadge = null
+        postNotifBadge = null
+
+        tabContent.removeAllViews()
+        tabContent.addView(
+            when (index) {
+                0 -> buildFitTab()
+                1 -> buildStylesTab()
+                2 -> buildAlertsTab()
+                3 -> buildWheelTab()
+                else -> buildColorsTab()
+            }
+        )
+        refreshBadges()
     }
 
-    // TAB 0: Fit & Edge
-    private fun buildFitAndEdgeTab(): LinearLayout {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    // ---------------------------------------------------------------------------------------------
+    // Tabs
+    // ---------------------------------------------------------------------------------------------
 
-        val behaviorCard = createCard("Edge & Camera Cutout Behavior")
-        behaviorCard.addView(
-            createSwitchRow("Auto-Hide Edge Glow When Music Pauses", EdgeConfig.autoHidePaused) { checked ->
-                EdgeConfig.autoHidePaused = checked
-                EdgeConfig.save(this)
-            }
-        )
-        behaviorCard.addView(
-            createSwitchRow("Punch-Hole Camera Cutout Ring", EdgeConfig.cameraRingEnabled) { checked ->
-                EdgeConfig.cameraRingEnabled = checked
-                EdgeConfig.save(this)
-            }
-        )
+    private fun buildFitTab(): View {
+        val column = makeColumn()
 
-        val fitCard = createCard("Universal Screen & Camera Alignment")
-        fitCard.addView(
-            createSliderRow("Corner Curve (Screen Fit)", 0, 180, EdgeConfig.cornerRadius.toInt()) { v ->
-                EdgeConfig.cornerRadius = v.toFloat()
-                EdgeConfig.save(this)
-            }
-        )
-        fitCard.addView(
-            createSliderRow("Edge Thickness", 4, 36, EdgeConfig.strokeWidth.toInt()) { v ->
-                EdgeConfig.strokeWidth = v.toFloat()
-                EdgeConfig.save(this)
-            }
-        )
-        fitCard.addView(
-            createSliderRow("Color Flow Speed", 1, 10, EdgeConfig.spinSpeed.toInt()) { v ->
-                EdgeConfig.spinSpeed = v.toFloat()
-                EdgeConfig.save(this)
-            }
-        )
-        fitCard.addView(
-            createSliderRow("Camera Left / Right Position (%)", 10, 90, EdgeConfig.cameraXPct.toInt()) { v ->
-                EdgeConfig.cameraXPct = v.toFloat()
-                EdgeConfig.save(this)
-            }
-        )
-        fitCard.addView(
-            createSliderRow("Camera Top Position", 20, 180, EdgeConfig.cameraY.toInt()) { v ->
-                EdgeConfig.cameraY = v.toFloat()
-                EdgeConfig.save(this)
-            }
-        )
-        fitCard.addView(
-            createSliderRow("Camera Ring Size", 15, 75, EdgeConfig.cameraRadius.toInt()) { v ->
-                EdgeConfig.cameraRadius = v.toFloat()
-                EdgeConfig.save(this)
-            }
-        )
+        val behavior = makeCard("Edge Behavior")
+        behavior.addView(makeSwitch("Auto-Hide When Music Pauses", EdgeConfig.autoHidePaused) {
+            EdgeConfig.autoHidePaused = it
+            save()
+        })
+        behavior.addView(makeSwitch("Auto-Hide Edge Glow in Landscape", EdgeConfig.landscapeAutoHide) {
+            EdgeConfig.landscapeAutoHide = it
+            save()
+        })
+        behavior.addView(makeSwitch("Camera Cutout Ring", EdgeConfig.cameraRingEnabled) {
+            EdgeConfig.cameraRingEnabled = it
+            save()
+        })
 
-        col.addView(behaviorCard)
-        col.addView(fitCard)
-        return col
+        val fit = makeCard("Screen & Camera Alignment")
+        fit.addView(makeSlider("Corner Curve", 0, 180, EdgeConfig.cornerRadius.roundToInt()) {
+            EdgeConfig.cornerRadius = it.toFloat()
+            save()
+        })
+        fit.addView(makeSlider("Edge Thickness", 4, 36, EdgeConfig.strokeWidth.roundToInt()) {
+            EdgeConfig.strokeWidth = it.toFloat()
+            save()
+        })
+        fit.addView(makeSlider("Color Flow Speed", 1, 10, EdgeConfig.spinSpeed.roundToInt()) {
+            EdgeConfig.spinSpeed = it.toFloat()
+            save()
+        })
+        fit.addView(
+            makeSlider("Camera Left / Right Position (X %)", 10, 90, EdgeConfig.cameraXPct.roundToInt()) {
+                EdgeConfig.cameraXPct = it.toFloat()
+                save()
+            }
+        )
+        fit.addView(makeSlider("Camera Top Position (Y)", 10, 220, EdgeConfig.cameraY.roundToInt()) {
+            EdgeConfig.cameraY = it.toFloat()
+            save()
+        })
+        fit.addView(makeSlider("Camera Ring Size", 15, 75, EdgeConfig.cameraRadius.roundToInt()) {
+            EdgeConfig.cameraRadius = it.toFloat()
+            save()
+        })
+
+        column.addView(behavior)
+        column.addView(fit)
+        return column
     }
 
-    // TAB 1: Alerts & Wake (v4 Core)
-    private fun buildAlertsAndWakeTab(): LinearLayout {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun buildStylesTab(): View {
+        val column = makeColumn()
 
-        val alertCard = createCard("Notification Edge & Camera Alerts")
-        alertCard.addView(
-            createSwitchRow("Flash Edge & Camera on Notifications", EdgeConfig.notifFlashEnabled) { checked ->
-                EdgeConfig.notifFlashEnabled = checked
-                EdgeConfig.save(this)
-            }
+        val styleCard = makeCard("Animation Style")
+        val styles = listOf(
+            "Neon Loop" to "Rotating gradient around the bezel",
+            "Dual Chasing Comets" to "Two bright arcs racing in opposite directions",
+            "Side Bass Equalizer Bars" to "Spectrum bars on the left and right edges",
+            "Smooth Breathing Aura" to "Slow, low-distraction pulse",
+            "Spark Edge" to "Particles drifting inward on bass hits"
         )
-        alertCard.addView(
-            createSwitchRow("App-Matched Signature Glow Colors", EdgeConfig.appMatchedColors) { checked ->
-                EdgeConfig.appMatchedColors = checked
-                EdgeConfig.save(this)
+        val rows = mutableListOf<LinearLayout>()
+        fun paintRows() {
+            rows.forEachIndexed { index, row ->
+                val selected = index == EdgeConfig.animStyle
+                row.background = rounded(
+                    if (selected) "#2A2152" else "#182132",
+                    13,
+                    if (selected) "#A78BFA" else "#1E293B"
+                )
             }
-        )
-        alertCard.addView(
-            createSliderRow("Notification Flash Duration (sec)", 3, 15, EdgeConfig.notifDurationSec) { v ->
-                EdgeConfig.notifDurationSec = v
-                EdgeConfig.save(this)
-            }
-        )
-
-        val appLegend = TextView(this).apply {
-            text = "App Signatures: WhatsApp Emerald • Telegram Sky • Instagram Magenta • YouTube/Gmail Crimson • Calls Gold"
-            textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, 4, 0, 18)
         }
-        alertCard.addView(appLegend)
-
-        alertCard.addView(
-            createCardButton("Preview Notification Flash (5s)", "#0E7490") {
-                setPreviewMode(1)
-                EdgeOverlayService.triggerNotificationFlashPreview()
-                if (!EdgeOverlayService.isRunning) {
-                    Toast.makeText(
-                        this,
-                        "Previewing in Mini-Deck — tap Start Glow for full screen",
-                        Toast.LENGTH_SHORT
-                    ).show()
+        styles.forEachIndexed { index, style ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setOnClickListener {
+                    EdgeConfig.animStyle = index
+                    save()
+                    paintRows()
+                    setPreviewMode(MODE_MUSIC)
                 }
             }
+            row.addView(makeText(style.first, 13.5f, "#FFFFFF", true))
+            row.addView(makeText(style.second, 11.5f, "#94A3B8"))
+            rows.add(row)
+            styleCard.addView(row, spacedParams())
+        }
+        paintRows()
+
+        val audioCard = makeCard("Bass & Glow")
+        audioCard.addView(
+            makeSlider(
+                "Bass Sensitivity",
+                5,
+                30,
+                (EdgeConfig.bassSensitivity * 10f).roundToInt(),
+                { String.format(Locale.US, "%.1f×", it / 10f) }
+            ) {
+                EdgeConfig.bassSensitivity = it / 10f
+                save()
+            }
+        )
+        audioCard.addView(
+            makeSlider(
+                "Glow Softness / Spread",
+                5,
+                20,
+                (EdgeConfig.glowSpread * 10f).roundToInt(),
+                { String.format(Locale.US, "%.1f×", it / 10f) }
+            ) {
+                EdgeConfig.glowSpread = it / 10f
+                save()
+            }
         )
 
-        alertCard.addView(
-            createCardButton("Allow Notification Access", "#1E293B") {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                Toast.makeText(
-                    this,
-                    "If grayed out on Android 13+, open App info → ⋮ → Allow restricted settings first",
-                    Toast.LENGTH_LONG
-                ).show()
+        val artCard = makeCard("Album Art Colors")
+        artCard.addView(makeSwitch("Auto-Match Album Art Colors", EdgeConfig.albumArtColors) {
+            EdgeConfig.albumArtColors = it
+            save()
+            if (it && !hasListenerAccess()) {
+                toast("Needs Notification Access (Colors & Perms tab)")
             }
+        })
+        artCard.addView(
+            makeNote("Uses the playing track's artwork. When off or unavailable, your theme colors are used.")
         )
 
-        val wakeCard = createCard("Screen Wake & Battery Alerts")
-        wakeCard.addView(
-            createSwitchRow("Screen-Wake \"Hello Sweep\" Glow", EdgeConfig.wakeSweepEnabled) { checked ->
-                EdgeConfig.wakeSweepEnabled = checked
-                EdgeConfig.save(this)
-            }
-        )
-        wakeCard.addView(
-            createSwitchRow("Low-Battery Red Pulse (< 15%)", EdgeConfig.lowBatteryPulseEnabled) { checked ->
-                EdgeConfig.lowBatteryPulseEnabled = checked
-                EdgeConfig.save(this)
-            }
-        )
-        wakeCard.addView(
-            createCardButton("Preview Screen-Wake Sweep", "#312E81") {
-                setPreviewMode(0)
-                EdgeOverlayService.triggerWakeSweep()
-            }
-        )
-
-        col.addView(alertCard)
-        col.addView(wakeCard)
-        return col
+        column.addView(styleCard)
+        column.addView(audioCard)
+        column.addView(artCard)
+        return column
     }
 
-    // TAB 2: Charging Wheel
-    private fun buildChargingWheelTab(): LinearLayout {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun buildAlertsTab(): View {
+        val column = makeColumn()
 
-        val wheelCard = createCard("Bhoochakram Charging Wheel")
-        wheelCard.addView(
-            createSwitchRow("Enable Bhoochakram Charging Wheel", EdgeConfig.chargingSurgeEnabled) { checked ->
-                EdgeConfig.chargingSurgeEnabled = checked
-                EdgeConfig.save(this)
+        val pillCard = makeCard("Morphing Camera Pill")
+        pillCard.addView(makeSwitch("Expand Camera Ring into a Pill", EdgeConfig.cameraPillEnabled) {
+            EdgeConfig.cameraPillEnabled = it
+            save()
+            setPreviewMode(MODE_PILL)
+        })
+        pillCard.addView(makeNote("Shows the track while music plays, or the app name when an alert arrives."))
+
+        val alertCard = makeCard("Notification Flash")
+        alertCard.addView(makeSwitch("Flash Edge & Camera on Notifications", EdgeConfig.notifFlashEnabled) {
+            EdgeConfig.notifFlashEnabled = it
+            save()
+        })
+        alertCard.addView(makeSwitch("App-Matched Signature Colors", EdgeConfig.appMatchedColors) {
+            EdgeConfig.appMatchedColors = it
+            save()
+        })
+        alertCard.addView(
+            makeSlider("Flash Duration", 3, 15, EdgeConfig.notifDurationSec, { "${it}s" }) {
+                EdgeConfig.notifDurationSec = it
+                save()
             }
         )
-        wheelCard.addView(
-            createSwitchRow("Lock Screen Only (Hide Wheel When Unlocked)", EdgeConfig.chakraLockScreenOnly) { checked ->
-                EdgeConfig.chakraLockScreenOnly = checked
-                EdgeConfig.save(this)
+        alertCard.addView(makeCardButton("Preview Notification Flash (5s)", "#0E7490") {
+            setPreviewMode(MODE_ALERT)
+            if (EdgeOverlayService.isRunning) {
+                EdgeOverlayService.triggerNotificationFlashPreview()
+            } else {
+                toast("Showing in mini preview. Tap Start Glow for full screen")
             }
-        )
+        })
 
-        // Custom Charging Badge Text Input + Brand Presets
-        val labelHeader = TextView(this).apply {
-            text = "Charging Badge Label (Custom or Brand Preset)"
-            textSize = 13f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(0, 10, 0, 8)
-        }
-        wheelCard.addView(labelHeader)
+        val wakeCard = makeCard("Screen Wake & Battery")
+        wakeCard.addView(makeSwitch("Screen-Wake \"Hello Sweep\"", EdgeConfig.wakeSweepEnabled) {
+            EdgeConfig.wakeSweepEnabled = it
+            save()
+        })
+        wakeCard.addView(makeSwitch("Low-Battery Red Pulse (< 15%)", EdgeConfig.lowBatteryPulseEnabled) {
+            EdgeConfig.lowBatteryPulseEnabled = it
+            save()
+        })
+        wakeCard.addView(makeCardButton("Preview Wake Sweep", "#312E81") {
+            setPreviewMode(MODE_MUSIC)
+            previewView.startSweep()
+            if (EdgeOverlayService.isRunning) {
+                EdgeOverlayService.triggerWakeSweep()
+            }
+        })
 
-        val labelInput = EditText(this).apply {
+        val quietCard = makeCard("Night Quiet Hours")
+        quietCard.addView(makeSwitch("Enable Quiet Hours", EdgeConfig.quietEnabled) {
+            EdgeConfig.quietEnabled = it
+            save()
+        })
+        quietCard.addView(makeTimeRow("Starts", EdgeConfig.quietStartHour, EdgeConfig.quietStartMin) { h, m ->
+            EdgeConfig.quietStartHour = h
+            EdgeConfig.quietStartMin = m
+            save()
+        })
+        quietCard.addView(makeTimeRow("Ends", EdgeConfig.quietEndHour, EdgeConfig.quietEndMin) { h, m ->
+            EdgeConfig.quietEndHour = h
+            EdgeConfig.quietEndMin = m
+            save()
+        })
+        quietCard.addView(makeNote("Silences notification flashes, wake sweeps and charging glows."))
+
+        column.addView(pillCard)
+        column.addView(alertCard)
+        column.addView(wakeCard)
+        column.addView(quietCard)
+        return column
+    }
+
+    private fun buildWheelTab(): View {
+        val column = makeColumn()
+        val card = makeCard("Bhoochakram Charging Wheel")
+
+        card.addView(makeSwitch("Enable Charging Wheel", EdgeConfig.chargingSurgeEnabled) {
+            EdgeConfig.chargingSurgeEnabled = it
+            save()
+        })
+        card.addView(makeSwitch("Lock Screen Only", EdgeConfig.chakraLockScreenOnly) {
+            EdgeConfig.chakraLockScreenOnly = it
+            save()
+        })
+
+        card.addView(makeText("Charging Label", 12.5f, "#E2E8F0").apply {
+            setPadding(0, dp(8), 0, dp(6))
+        })
+        val input = EditText(this).apply {
             setText(EdgeConfig.chargingLabel)
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#64748B"))
-            hint = "⚡ SUPERVOOC"
+            hint = DEFAULT_LABEL
             textSize = 14f
+            setTextColor(Color.WHITE)
+            setHintTextColor(color("#64748B"))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            setPadding(24, 18, 24, 18)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0B0F19"))
-                cornerRadius = 18f
-                setStroke(2, Color.parseColor("#334155"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 12) }
-
+            filters = arrayOf<InputFilter>(InputFilter.LengthFilter(24))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = rounded("#0B0F19", 11, "#334155")
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     val clean = s?.toString()?.trim().orEmpty()
-                    EdgeConfig.chargingLabel = if (clean.isEmpty()) "⚡ CHARGING" else clean
-                    EdgeConfig.save(this@MainActivity)
+                    EdgeConfig.chargingLabel = clean.ifEmpty { DEFAULT_LABEL }
+                    save()
                 }
             })
         }
-        wheelCard.addView(labelInput)
+        card.addView(input, spacedParams())
 
-        val presetScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 18) }
-        }
-        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val presets = listOf(
+        val chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            DEFAULT_LABEL,
             "⚡ SUPERVOOC",
-            "⚡ FAST CHARGING",
             "⚡ TURBO CHARGE",
-            "⚡ HYPERCHARGE"
-        )
-        presets.forEach { preset ->
-            val chip = TextView(this).apply {
-                text = preset
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#00F5D4"))
-                setPadding(20, 10, 20, 10)
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#11262E"))
-                    cornerRadius = 999f
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 10, 0) }
+            "⚡ HYPERCHARGE",
+            "⚡ DASH CHARGE"
+        ).forEach { preset ->
+            val chip = makeText(preset, 11.5f, "#00F5D4").apply {
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = rounded("#11262E", 999)
                 setOnClickListener {
-                    labelInput.setText(preset)
-                    setPreviewMode(2)
+                    input.setText(preset)
+                    input.setSelection(input.text.length)
+                    setPreviewMode(MODE_WHEEL)
                 }
             }
-            presetRow.addView(chip)
+            chipRow.addView(
+                chip,
+                LinearLayout.LayoutParams(wrapContent, wrapContent).apply { rightMargin = dp(7) }
+            )
         }
-        presetScroll.addView(presetRow)
-        wheelCard.addView(presetScroll)
+        chipScroll.addView(chipRow)
+        card.addView(chipScroll, spacedParams())
 
-        wheelCard.addView(
-            createSliderRow("Bhoochakram Spin Speed", 4, 24, EdgeConfig.chakraSpeed.toInt()) { v ->
-                EdgeConfig.chakraSpeed = v.toFloat()
-                EdgeConfig.save(this)
+        card.addView(makeSlider("Spin Speed", 4, 24, EdgeConfig.chakraSpeed.roundToInt()) {
+            EdgeConfig.chakraSpeed = it.toFloat()
+            save()
+            setPreviewMode(MODE_WHEEL)
+        })
+        card.addView(makeSlider("Circle Size", 90, 280, EdgeConfig.chakraRadius.roundToInt()) {
+            EdgeConfig.chakraRadius = it.toFloat()
+            save()
+            setPreviewMode(MODE_WHEEL)
+        })
+        card.addView(
+            makeSlider("Vertical Position", 25, 80, EdgeConfig.chakraVerticalPct.roundToInt(), { "$it%" }) {
+                EdgeConfig.chakraVerticalPct = it.toFloat()
+                save()
+                setPreviewMode(MODE_WHEEL)
             }
         )
-        wheelCard.addView(
-            createSliderRow("Bhoochakram Circle Size", 90, 280, EdgeConfig.chakraRadius.toInt()) { v ->
-                EdgeConfig.chakraRadius = v.toFloat()
-                EdgeConfig.save(this)
-            }
-        )
-        wheelCard.addView(
-            createSliderRow("Vertical Screen Position (%)", 25, 80, EdgeConfig.chakraVerticalPct.toInt()) { v ->
-                EdgeConfig.chakraVerticalPct = v.toFloat()
-                EdgeConfig.save(this)
-            }
-        )
-        wheelCard.addView(
-            createCardButton("Preview Full-Screen Lock Wheel", "#065F46") {
-                setPreviewMode(2)
-                startActivity(Intent(this, ChargingLockActivity::class.java))
-            }
-        )
+        card.addView(makeCardButton("Preview Lock Wheel", "#065F46") {
+            setPreviewMode(MODE_WHEEL)
+            val intent = Intent(this, ChargingLockActivity::class.java)
+                .putExtra(ChargingLockActivity.EXTRA_PREVIEW, true)
+            startSafely(intent)
+        })
 
-        col.addView(wheelCard)
-        return col
+        column.addView(card)
+        return column
     }
 
-    // TAB 3: Colors & Perms
-    private fun buildColorsAndPermsTab(): LinearLayout {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun buildColorsTab(): View {
+        val column = makeColumn()
 
-        // Preset Themes Card
-        val themeCard = createCard("Preset Neon Edge Themes")
-        val themeNames = listOf(
+        val themeCard = makeCard("Edge Themes")
+        val themeRows = mutableListOf<LinearLayout>()
+        fun paintThemes() {
+            themeRows.forEachIndexed { index, row ->
+                val selected = index == EdgeConfig.themeIndex
+                row.background = rounded(
+                    if (selected) "#2A2152" else "#182132",
+                    13,
+                    if (selected) "#A78BFA" else "#1E293B"
+                )
+            }
+        }
+        val names = listOf(
             "Cyan & Purple Neon",
             "Fire Red & Gold",
             "Emerald & Electric Blue",
-            "RGB Rainbow Spectrum"
+            "RGB Rainbow Spectrum",
+            "My Custom Gradient"
         )
-        themeNames.forEachIndexed { index, name ->
-            themeCard.addView(
-                createCardButton(name, "#1E293B") {
+        names.forEachIndexed { index, name ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                setOnClickListener {
                     EdgeConfig.themeIndex = index
-                    EdgeConfig.save(this)
-                    Toast.makeText(this, "Applied: $name", Toast.LENGTH_SHORT).show()
+                    save()
+                    paintThemes()
                 }
+            }
+            row.addView(
+                makeText(name, 13f, "#FFFFFF"),
+                LinearLayout.LayoutParams(0, wrapContent, 1f)
+            )
+            themeRows.add(row)
+            themeCard.addView(row, spacedParams())
+        }
+        paintThemes()
+
+        val mixer = makeCard("Custom 2 / 3-Color Mixer")
+        val useCustom = {
+            EdgeConfig.themeIndex = 4
+            save()
+            paintThemes()
+        }
+        mixer.addView(makeSwitch("Use 3 Colors", EdgeConfig.useThreeColors) {
+            EdgeConfig.useThreeColors = it
+            useCustom()
+        })
+        mixer.addView(makeHueRow("Color 1", EdgeConfig.customHue1) {
+            EdgeConfig.customHue1 = it
+            useCustom()
+        })
+        mixer.addView(makeHueRow("Color 2", EdgeConfig.customHue2) {
+            EdgeConfig.customHue2 = it
+            useCustom()
+        })
+        mixer.addView(makeHueRow("Color 3", EdgeConfig.customHue3) {
+            EdgeConfig.customHue3 = it
+            useCustom()
+        })
+
+        val perms = makeCard("Permissions & Startup")
+        val overlay = makePermissionRow("Display Over Other Apps") { openOverlaySettings() }
+        overlayBadge = overlay.second
+        perms.addView(overlay.first, spacedParams())
+
+        val audio = makePermissionRow("Audio Visualizer (Microphone)") {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                REQ_AUDIO
             )
         }
+        audioBadge = audio.second
+        perms.addView(audio.first, spacedParams())
 
-        // Custom Gradient Builder Card
-        val customCard = createCard("Custom 2 / 3-Color Gradient Mixer")
-        customCard.addView(
-            createSwitchRow("Use 3 Colors (Off = 2-Color Gradient)", EdgeConfig.useThreeColors) { checked ->
-                EdgeConfig.useThreeColors = checked
-                EdgeConfig.themeIndex = 4
-                EdgeConfig.save(this)
-            }
-        )
-        customCard.addView(
-            createHueRow("Color 1", EdgeConfig.customHue1) { hue ->
-                EdgeConfig.customHue1 = hue
-                EdgeConfig.themeIndex = 4
-                EdgeConfig.save(this)
-            }
-        )
-        customCard.addView(
-            createHueRow("Color 2", EdgeConfig.customHue2) { hue ->
-                EdgeConfig.customHue2 = hue
-                EdgeConfig.themeIndex = 4
-                EdgeConfig.save(this)
-            }
-        )
-        customCard.addView(
-            createHueRow("Color 3", EdgeConfig.customHue3) { hue ->
-                EdgeConfig.customHue3 = hue
-                EdgeConfig.themeIndex = 4
-                EdgeConfig.save(this)
-            }
-        )
-        customCard.addView(
-            createCardButton("Activate Custom Gradient", "#4C1D95") {
-                EdgeConfig.themeIndex = 4
-                EdgeConfig.save(this)
-                Toast.makeText(this, "Custom Gradient Active!", Toast.LENGTH_SHORT).show()
-            }
-        )
+        val listener = makePermissionRow("Notification Access") { openListenerSettings() }
+        listenerBadge = listener.second
+        perms.addView(listener.first, spacedParams())
 
-        // Permissions & System Card
-        val permCard = createCard("Permissions & System Startup")
+        val postNotif = makePermissionRow("Service Notification") { requestPostNotifications() }
+        postNotifBadge = postNotif.second
+        perms.addView(postNotif.first, spacedParams())
 
-        val overlayRow = createPermissionStatusRow("Display Over Other Apps") {
-            if (!Settings.canDrawOverlays(this)) {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                )
-            } else {
-                Toast.makeText(this, "Overlay permission already enabled", Toast.LENGTH_SHORT).show()
-            }
-        }
-        permOverlayBadge = overlayRow.second
-        permCard.addView(overlayRow.first)
+        perms.addView(makeNote("Greyed out on Android 13+? Open App info → ⋮ → Allow restricted settings."))
+        perms.addView(makeCardButton("Open App Info", "#1E293B") { openAppInfo() })
+        perms.addView(makeSwitch("Auto-Start After Reboot", EdgeConfig.autoStartBoot) {
+            EdgeConfig.autoStartBoot = it
+            save()
+        })
 
-        val audioRow = createPermissionStatusRow("Microphone Audio Visualizer") {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
-        }
-        permAudioBadge = audioRow.second
-        permCard.addView(audioRow.first)
+        val system = makeCard("Help & Reset")
+        system.addView(makeCardButton("Brand Battery Guide", "#0E7490") { showBatteryGuide() })
+        system.addView(makeCardButton("Reset to Defaults", "#7F1D1D") { confirmReset() })
 
-        val notifListenerRow = createPermissionStatusRow("Notification Flash Access") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            Toast.makeText(
-                this,
-                "If grayed out on Android 13+, open App info → ⋮ → Allow restricted settings first",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-        permNotifListenerBadge = notifListenerRow.second
-        permCard.addView(notifListenerRow.first)
-
-        val postNotifRow = createPermissionStatusRow("Service Status Notification") {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    102
-                )
-            } else {
-                Toast.makeText(this, "Enabled automatically on this Android version", Toast.LENGTH_SHORT).show()
-            }
-        }
-        permPostNotifBadge = postNotifRow.second
-        permCard.addView(postNotifRow.first)
-
-        permCard.addView(
-            createSwitchRow("Auto-Start After Phone Reboot", EdgeConfig.autoStartBoot) { checked ->
-                EdgeConfig.autoStartBoot = checked
-                EdgeConfig.save(this)
-            }
-        )
-
-        col.addView(themeCard)
-        col.addView(customCard)
-        col.addView(permCard)
-        return col
+        column.addView(themeCard)
+        column.addView(mixer)
+        column.addView(perms)
+        column.addView(system)
+        return column
     }
 
-    private fun isNotificationAccessEnabled(): Boolean {
-        val cn = ComponentName(this, EdgeNotificationListenerService::class.java)
-        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-        return !flat.isNullOrEmpty() && flat.contains(cn.flattenToString())
+    // ---------------------------------------------------------------------------------------------
+    // Actions
+    // ---------------------------------------------------------------------------------------------
+
+    private fun startGlow() {
+        if (!Settings.canDrawOverlays(this)) {
+            toast("Allow Display Over Other Apps first")
+            switchTab(4)
+            return
+        }
+        if (!hasAudioPermission()) {
+            toast("Allow the audio permission first")
+            switchTab(4)
+            return
+        }
+        EdgeConfig.wasRunning = true
+        save()
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, EdgeOverlayService::class.java))
+        } catch (_: Exception) {
+            toast("Android blocked the service. Check the battery guide")
+        }
+        scheduleRefresh()
     }
 
-    private fun refreshPermissionBadges() {
-        updateBadge(permOverlayBadge, Settings.canDrawOverlays(this))
-        updateBadge(
-            permAudioBadge,
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-        updateBadge(permNotifListenerBadge, isNotificationAccessEnabled())
-        val postGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            true
+    private fun stopGlow() {
+        EdgeConfig.wasRunning = false
+        save()
+        stopService(Intent(this, EdgeOverlayService::class.java))
+        scheduleRefresh()
+    }
+
+    private fun scheduleRefresh() {
+        statusDot.removeCallbacks(refreshRunnable)
+        statusDot.postDelayed(refreshRunnable, 400L)
+    }
+
+    private fun refreshStatus() {
+        val running = EdgeOverlayService.isRunning
+        statusDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color(if (running) "#00E676" else "#64748B"))
         }
-        updateBadge(permPostNotifBadge, postGranted)
+        statusDot.clearAnimation()
+        if (running) {
+            statusDot.startAnimation(AlphaAnimation(1f, 0.25f).apply {
+                duration = 900L
+                repeatMode = Animation.REVERSE
+                repeatCount = Animation.INFINITE
+            })
+        }
+        statusText.text = when {
+            !running -> "Standby. Tap Start Glow or use the Quick Settings tile"
+            hasListenerAccess() -> "Active. Music, alerts and charging wheel armed"
+            else -> "Active. Allow Notification Access for alerts"
+        }
+    }
+
+    private fun refreshBadges() {
+        updateBadge(overlayBadge, Settings.canDrawOverlays(this))
+        updateBadge(audioBadge, hasAudioPermission())
+        updateBadge(listenerBadge, hasListenerAccess())
+        updateBadge(postNotifBadge, NotificationManagerCompat.from(this).areNotificationsEnabled())
     }
 
     private fun updateBadge(badge: TextView?, granted: Boolean) {
         badge ?: return
         badge.text = if (granted) "Allowed" else "Enable"
-        badge.setTextColor(if (granted) Color.parseColor("#00E676") else Color.parseColor("#FBBF24"))
-        badge.background = GradientDrawable().apply {
-            setColor(if (granted) Color.parseColor("#0B291E") else Color.parseColor("#2B210B"))
-            cornerRadius = 999f
+        badge.setTextColor(color(if (granted) "#00E676" else "#FBBF24"))
+        badge.background = rounded(if (granted) "#0B291E" else "#2B210B", 999)
+    }
+
+    private fun hasAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun hasListenerAccess(): Boolean =
+        NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+
+    private fun openOverlaySettings() {
+        startSafely(
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+        )
+    }
+
+    private fun openListenerSettings() {
+        startSafely(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }
+
+    private fun openAppInfo() {
+        startSafely(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName")
+            )
+        )
+    }
+
+    private fun requestPostNotifications() {
+        val needsPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && needsPrompt) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQ_NOTIF
+            )
+        } else {
+            startSafely(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            )
         }
     }
 
-    private fun createPermissionStatusRow(
-        title: String,
-        onClick: () -> Unit
-    ): Pair<LinearLayout, TextView> {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(24, 18, 24, 18)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#182132"))
-                cornerRadius = 20f
+    private fun startSafely(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            toast("This screen isn't available on your phone")
+        }
+    }
+
+    private fun showBatteryGuide() {
+        val guide = """
+            Menu names vary by software version.
+
+            REALME / OPPO / ONEPLUS
+            App info → Battery usage → allow background activity and auto launch.
+            Lock the app in Recents.
+
+            SAMSUNG
+            App info → Battery → Unrestricted.
+            Keep AuraEdge out of Sleeping apps.
+
+            XIAOMI / REDMI / POCO
+            App info → enable Autostart.
+            Battery saver → No restrictions.
+            Other permissions → Show on Lock screen and pop-up windows in background.
+
+            VIVO / IQOO
+            Enable Autostart.
+            Battery → allow high background power use.
+
+            MOTOROLA / PIXEL
+            App info → App battery usage → Unrestricted.
+        """.trimIndent()
+
+        AlertDialog.Builder(this)
+            .setTitle("Brand Battery Guide")
+            .setMessage(guide)
+            .setPositiveButton("Open App Info") { _, _ -> openAppInfo() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun confirmReset() {
+        AlertDialog.Builder(this)
+            .setTitle("Reset to defaults?")
+            .setMessage("All sliders, colors, styles and labels go back to their original values.")
+            .setPositiveButton("Reset") { _, _ ->
+                EdgeConfig.resetToDefaults()
+                save()
+                switchTab(activeTab)
+                toast("Settings reset")
             }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 12) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun save() {
+        EdgeConfig.save(this)
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // View factories
+    // ---------------------------------------------------------------------------------------------
+
+    private val matchParent = ViewGroup.LayoutParams.MATCH_PARENT
+    private val wrapContent = ViewGroup.LayoutParams.WRAP_CONTENT
+
+    private fun dp(value: Number): Int =
+        (value.toFloat() * resources.displayMetrics.density).roundToInt()
+
+    private fun color(hex: String): Int = Color.parseColor(hex)
+
+    private fun rounded(fill: String, radiusDp: Int, stroke: String? = null): GradientDrawable {
+        val drawable = GradientDrawable()
+        drawable.setColor(color(fill))
+        drawable.cornerRadius = dp(radiusDp).toFloat()
+        if (stroke != null) {
+            drawable.setStroke(dp(1), color(stroke))
+        }
+        return drawable
+    }
+
+    private fun spacedParams(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(matchParent, wrapContent).apply { bottomMargin = dp(8) }
+
+    private fun makeText(value: String, sizeSp: Float, hex: String, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            text = value
+            textSize = sizeSp
+            setTextColor(color(hex))
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+        }
+
+    private fun makeNote(value: String): TextView =
+        makeText(value, 11.5f, "#94A3B8").apply { setPadding(0, dp(2), 0, dp(8)) }
+
+    private fun makeColumn(): LinearLayout =
+        LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun makeCard(title: String): LinearLayout {
+        val card = makeColumn()
+        card.setPadding(dp(16), dp(14), dp(16), dp(10))
+        card.background = rounded("#111724", 18, "#25314A")
+        card.layoutParams = LinearLayout.LayoutParams(matchParent, wrapContent).apply {
+            bottomMargin = dp(10)
+        }
+        card.addView(makeText(title, 14f, "#A78BFA", true).apply { setPadding(0, 0, 0, dp(8)) })
+        return card
+    }
+
+    private fun makeButton(label: String, fill: String, stroke: String, onClick: () -> Unit): TextView =
+        makeText(label, 13.5f, "#FFFFFF", true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(fill, 13, stroke)
+            isClickable = true
+            isFocusable = true
             setOnClickListener { onClick() }
         }
 
-        val label = TextView(this).apply {
-            text = title
-            textSize = 13.5f
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    private fun makeCardButton(label: String, fill: String, onClick: () -> Unit): TextView =
+        makeText(label, 13f, "#FFFFFF", true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = rounded(fill, 12)
+            isClickable = true
+            isFocusable = true
+            layoutParams = spacedParams()
+            setOnClickListener { onClick() }
         }
 
-        val badge = TextView(this).apply {
-            text = "Check"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(20, 8, 20, 8)
-        }
-
-        row.addView(label)
-        row.addView(badge)
-        return Pair(row, badge)
-    }
-
-    private fun createCard(headerTitle: String): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 26, 32, 20)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#111724"))
-                cornerRadius = 28f
-                setStroke(2, Color.parseColor("#1E293B"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 20) }
-
-            addView(
-                TextView(this@MainActivity).apply {
-                    text = headerTitle
-                    textSize = 14.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.parseColor("#A78BFA"))
-                    setPadding(0, 0, 0, 14)
-                }
-            )
-        }
-    }
-
-    private fun createSwitchRow(
-        label: String,
-        initial: Boolean,
-        onToggle: (Boolean) -> Unit
-    ): Switch {
-        return Switch(this).apply {
+    private fun makeSwitch(label: String, initial: Boolean, onToggle: (Boolean) -> Unit): SwitchCompat {
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        return SwitchCompat(this).apply {
             text = label
+            textSize = 13f
             setTextColor(Color.WHITE)
-            textSize = 13.5f
             isChecked = initial
-            setPadding(0, 10, 0, 14)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            setPadding(0, dp(7), 0, dp(7))
+            thumbTintList = ColorStateList(states, intArrayOf(color("#00F5D4"), color("#94A3B8")))
+            trackTintList = ColorStateList(states, intArrayOf(color("#14665C"), color("#334155")))
+            layoutParams = LinearLayout.LayoutParams(matchParent, wrapContent)
             setOnCheckedChangeListener { _, checked -> onToggle(checked) }
         }
     }
 
-    private fun createSliderRow(
+    private fun makeSeekBar(maxProgress: Int, initial: Int, onUser: (Int) -> Unit): SeekBar =
+        SeekBar(this).apply {
+            max = maxProgress
+            progress = initial.coerceIn(0, maxProgress)
+            progressTintList = ColorStateList.valueOf(color("#8B5CF6"))
+            thumbTintList = ColorStateList.valueOf(color("#00F5D4"))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (fromUser) onUser(value)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+
+    private fun makeSlider(
         label: String,
-        minVal: Int,
-        maxVal: Int,
+        minValue: Int,
+        maxValue: Int,
         initial: Int,
+        format: (Int) -> String = { it.toString() },
         onChange: (Int) -> Unit
     ): LinearLayout {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 4, 0, 14)
-        }
-
-        val valueLabel = TextView(this).apply {
-            text = "$label: $initial"
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(0, 0, 0, 6)
-        }
-
-        val seekBar = SeekBar(this).apply {
-            max = maxVal - minVal
-            progress = (initial - minVal).coerceIn(0, maxVal - minVal)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val actual = minVal + progress
-                    valueLabel.text = "$label: $actual"
-                    onChange(actual)
-                }
-
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-
-        container.addView(valueLabel)
-        container.addView(seekBar)
-        return container
+        val box = makeColumn()
+        box.setPadding(0, dp(4), 0, dp(8))
+        val start = initial.coerceIn(minValue, maxValue)
+        val valueLabel = makeText("$label: ${format(start)}", 12.5f, "#E2E8F0")
+        box.addView(valueLabel)
+        box.addView(makeSeekBar(maxValue - minValue, start - minValue) { progress ->
+            val actual = minValue + progress
+            valueLabel.text = "$label: ${format(actual)}"
+            onChange(actual)
+        })
+        return box
     }
 
-    private fun createHueRow(
-        label: String,
-        initialHue: Float,
-        onHueSelected: (Float) -> Unit
-    ): LinearLayout {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 6, 0, 16)
-        }
+    private fun makeHueRow(label: String, initialHue: Float, onPick: (Float) -> Unit): LinearLayout {
+        val box = makeColumn()
+        box.setPadding(0, dp(6), 0, dp(10))
 
-        val headerRow = LinearLayout(this).apply {
+        fun hueColor(hue: Float): Int = Color.HSVToColor(floatArrayOf(hue, 0.95f, 1f))
+
+        val swatchShape = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(hueColor(initialHue))
+        }
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, 8)
+        }
+        val swatch = View(this).apply { background = swatchShape }
+        header.addView(
+            swatch,
+            LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(8) }
+        )
+        header.addView(makeText(label, 12.5f, "#E2E8F0"))
+
+        val seekBar = makeSeekBar(360, initialHue.roundToInt()) {
+            swatchShape.setColor(hueColor(it.toFloat()))
+            onPick(it.toFloat())
         }
 
-        val swatch = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.HSVToColor(floatArrayOf(initialHue, 0.95f, 1.0f)))
-            }
-            layoutParams = LinearLayout.LayoutParams(40, 40).apply {
-                setMargins(0, 0, 14, 0)
-            }
-        }
-
-        val titleView = TextView(this).apply {
-            text = "$label (${initialHue.toInt()}°)"
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#E2E8F0"))
-        }
-
-        headerRow.addView(swatch)
-        headerRow.addView(titleView)
-
-        val seekBar = SeekBar(this).apply {
-            max = 360
-            progress = initialHue.toInt().coerceIn(0, 360)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val h = progress.toFloat()
-                    titleView.text = "$label (${progress}°)"
-                    (swatch.background as? GradientDrawable)?.setColor(
-                        Color.HSVToColor(floatArrayOf(h, 0.95f, 1.0f))
-                    )
-                    if (fromUser) onHueSelected(h)
-                }
-
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-
-        val chipRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 8, 0, 0)
-        }
-
-        val quickHues = listOf(0f, 45f, 130f, 180f, 220f, 280f, 330f)
-        quickHues.forEach { qHue ->
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(0f, 45f, 130f, 180f, 220f, 280f, 330f).forEach { hue ->
             val chip = View(this).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Color.HSVToColor(floatArrayOf(qHue, 0.95f, 1.0f)))
-                }
-                layoutParams = LinearLayout.LayoutParams(44, 44).apply {
-                    setMargins(0, 0, 14, 0)
+                    setColor(hueColor(hue))
                 }
                 setOnClickListener {
-                    seekBar.progress = qHue.toInt()
-                    titleView.text = "$label (${qHue.toInt()}°)"
-                    (swatch.background as? GradientDrawable)?.setColor(
-                        Color.HSVToColor(floatArrayOf(qHue, 0.95f, 1.0f))
-                    )
-                    onHueSelected(qHue)
+                    seekBar.progress = hue.toInt()
+                    swatchShape.setColor(hueColor(hue))
+                    onPick(hue)
                 }
             }
-            chipRow.addView(chip)
+            chips.addView(
+                chip,
+                LinearLayout.LayoutParams(dp(26), dp(26)).apply { rightMargin = dp(10) }
+            )
         }
 
-        container.addView(headerRow)
-        container.addView(seekBar)
-        container.addView(chipRow)
-        return container
+        box.addView(header)
+        box.addView(seekBar)
+        box.addView(chips)
+        return box
     }
 
-    private fun createActionButton(
+    private fun makeTimeRow(
         label: String,
-        bgHex: String,
-        strokeHex: String,
-        onClick: () -> Unit
-    ): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
-                cornerRadius = 22f
-                setStroke(2, Color.parseColor(strokeHex))
-            }
-            setPadding(24, 20, 24, 20)
+        hour: Int,
+        minute: Int,
+        onPick: (Int, Int) -> Unit
+    ): TextView {
+        var currentHour = hour
+        var currentMinute = minute
+        fun caption(): String =
+            String.format(Locale.US, "%s at %02d:%02d", label, currentHour, currentMinute)
+
+        val row = makeText(caption(), 13f, "#FFFFFF").apply {
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = rounded("#182132", 12)
+            layoutParams = spacedParams()
+        }
+        row.setOnClickListener {
+            TimePickerDialog(
+                this,
+                { _, h, m ->
+                    currentHour = h
+                    currentMinute = m
+                    row.text = caption()
+                    onPick(h, m)
+                },
+                currentHour,
+                currentMinute,
+                true
+            ).show()
+        }
+        return row
+    }
+
+    private fun makePermissionRow(title: String, onClick: () -> Unit): Pair<LinearLayout, TextView> {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = rounded("#182132", 12)
             setOnClickListener { onClick() }
         }
-    }
-
-    private fun createCardButton(
-        label: String,
-        bgHex: String,
-        onClick: () -> Unit
-    ): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 13.5f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
-                cornerRadius = 20f
-            }
-            setPadding(24, 18, 24, 18)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 12) }
-            setOnClickListener { onClick() }
+        row.addView(
+            makeText(title, 13f, "#FFFFFF"),
+            LinearLayout.LayoutParams(0, wrapContent, 1f)
+        )
+        val badge = makeText("Check", 11f, "#FBBF24", true).apply {
+            setPadding(dp(10), dp(4), dp(10), dp(4))
         }
+        row.addView(badge)
+        return Pair(row, badge)
     }
 
-    /**
-     * Live Interactive Miniature Phone Preview inside MainActivity
-     */
+    // ---------------------------------------------------------------------------------------------
+    // Live mini-phone preview
+    // ---------------------------------------------------------------------------------------------
+
     inner class HybridPreviewView(context: Context) : View(context) {
-        @Volatile var previewMode: Int = 0 // 0 = Music Beat, 1 = Alert Flash, 2 = Charging Wheel
+        var mode: Int = MODE_MUSIC
+            set(value) {
+                field = value
+                invalidate()
+            }
 
-        private val phoneBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val renderer = AuraRenderer()
+        private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = Color.parseColor("#06080E")
         }
-        private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 3f
-            color = Color.parseColor("#28354D")
+            strokeWidth = 2f
+            color = Color.parseColor("#3A4966")
         }
-        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val camHolePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#030408")
+            color = Color.BLACK
         }
-        private val camRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
             color = Color.parseColor("#94A3B8")
         }
+        private val body = RectF()
 
-        private val matrix = Matrix()
-        private val camMatrix = Matrix()
-        private val rect = RectF()
-        private var edgeAngle = 0f
-        private var chakraAngle = 0f
-        private var phase = 0f
-
-        private val demoAppPackages = listOf(
-            "com.whatsapp" to "WhatsApp Emerald",
-            "org.telegram.messenger" to "Telegram Sky",
-            "com.instagram.android" to "Instagram Magenta",
-            "com.google.android.youtube" to "YouTube Crimson",
-            "com.google.android.dialer" to "Incoming Call Gold"
+        private val demoPackages = arrayOf(
+            "com.whatsapp",
+            "org.telegram.messenger",
+            "com.instagram.android",
+            "com.google.android.youtube",
+            "com.google.android.dialer",
+            "com.snapchat.android"
         )
+        private val demoNames = arrayOf(
+            "WhatsApp",
+            "Telegram",
+            "Instagram",
+            "YouTube",
+            "Phone",
+            "Snapchat"
+        )
+
+        private var angle = 0f
+        private var wheelAngle = 0f
+        private var phase = 0f
+        private var pillProgress = 0f
+        private var sweepStart = 0L
+
+        fun startSweep() {
+            sweepStart = SystemClock.uptimeMillis()
+            invalidate()
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -1085,103 +1282,91 @@ class MainActivity : AppCompatActivity() {
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
+            val metrics = resources.displayMetrics
+            val unit = w / min(metrics.widthPixels, metrics.heightPixels).toFloat()
+            val now = SystemClock.uptimeMillis()
+
             phase += 0.14f
-            val beat = 0.55f + 0.45f * sin(phase * 1.3f).toFloat()
-            edgeAngle = (edgeAngle + EdgeConfig.spinSpeed + beat * 2.5f) % 360f
-            chakraAngle = (chakraAngle + EdgeConfig.chakraSpeed) % 360f
+            val level = 0.25f + 0.65f * abs(sin(phase * 0.9f))
+            angle = (angle + EdgeConfig.spinSpeed + level * 2.5f) % 360f
+            wheelAngle = (wheelAngle + EdgeConfig.chakraSpeed) % 360f
 
-            val scaleFactor = w / 1080f
-            val cornerR = (EdgeConfig.cornerRadius * scaleFactor * 1.4f).coerceIn(14f, w * 0.35f)
-            val stroke = ((EdgeConfig.strokeWidth + beat * 10f) * scaleFactor * 1.6f).coerceIn(3f, 16f)
+            val corner = (EdgeConfig.cornerRadius * unit).coerceIn(0f, w * 0.3f)
+            val stroke = (EdgeConfig.strokeWidth * unit * 1.4f).coerceAtLeast(2f)
+            val camX = w * (EdgeConfig.cameraXPct / 100f)
+            val camY = EdgeConfig.cameraY * unit
+            val camR = (EdgeConfig.cameraRadius * unit).coerceAtLeast(4f)
 
-            // Phone Body Background
-            rect.set(4f, 4f, w - 4f, h - 4f)
-            canvas.drawRoundRect(rect, cornerR, cornerR, phoneBgPaint)
+            body.set(1f, 1f, w - 1f, h - 1f)
+            canvas.drawRoundRect(body, corner, corner, bodyPaint)
 
-            // Select active preview palette
-            val demoIdx = ((System.currentTimeMillis() / 1600L) % demoAppPackages.size).toInt()
-            val colors = when (previewMode) {
-                1 -> {
-                    if (EdgeConfig.appMatchedColors) {
-                        EdgeConfig.appPaletteForPackage(demoAppPackages[demoIdx].first)
-                            ?: EdgeConfig.currentColors()
-                    } else {
-                        EdgeConfig.currentColors()
-                    }
-                }
-                2 -> BhoochakramRenderer.bhoochakramColors
+            val demo = ((now / 1800L) % demoPackages.size).toInt()
+            val alertColors = if (EdgeConfig.appMatchedColors) {
+                EdgeConfig.appPaletteForPackage(demoPackages[demo]) ?: EdgeConfig.currentColors()
+            } else {
+                EdgeConfig.currentColors()
+            }
+            val colors = when (mode) {
+                MODE_ALERT -> alertColors
+                MODE_WHEEL -> BhoochakramRenderer.bhoochakramColors
                 else -> EdgeConfig.currentColors()
             }
 
-            // Outer Edge Glow
-            val sweep = SweepGradient(w / 2f, h / 2f, colors, null)
-            matrix.setRotate(edgeAngle, w / 2f, h / 2f)
-            sweep.setLocalMatrix(matrix)
+            renderer.drawEdge(
+                canvas, w, h, colors, angle, phase, level, 1f,
+                EdgeConfig.animStyle, corner, stroke, EdgeConfig.glowSpread, unit
+            )
 
-            glowPaint.shader = sweep
-            glowPaint.strokeWidth = stroke * 2.1f
-            glowPaint.alpha = 155
-            val gInset = (glowPaint.strokeWidth / 2f) + 4f
-            rect.set(gInset, gInset, w - gInset, h - gInset)
-            canvas.drawRoundRect(rect, cornerR, cornerR, glowPaint)
+            canvas.drawCircle(camX, camY, camR * 0.62f, holePaint)
 
-            corePaint.shader = sweep
-            corePaint.strokeWidth = stroke * 0.75f
-            corePaint.alpha = 250
-            val cInset = (corePaint.strokeWidth / 2f) + 4f
-            rect.set(cInset, cInset, w - cInset, h - cInset)
-            canvas.drawRoundRect(rect, cornerR, cornerR, corePaint)
+            val wantsPill = EdgeConfig.cameraPillEnabled && (mode == MODE_PILL || mode == MODE_ALERT)
+            pillProgress += ((if (wantsPill) 1f else 0f) - pillProgress) * 0.16f
 
-            // Subtle Phone Frame Outline
-            rect.set(3f, 3f, w - 3f, h - 3f)
-            canvas.drawRoundRect(rect, cornerR, cornerR, bezelPaint)
-
-            // Punch-Hole Camera Dot + Ring (reflects X%, Y, and Size sliders live)
-            val cxCam = w * (EdgeConfig.cameraXPct / 100f)
-            val cyCam = (EdgeConfig.cameraY * scaleFactor * 1.45f).coerceIn(18f, h * 0.25f)
-            val camR = (EdgeConfig.cameraRadius * scaleFactor * 1.45f).coerceIn(7f, 24f)
-
-            canvas.drawCircle(cxCam, cyCam, camR * 0.62f, camHolePaint)
-            if (EdgeConfig.cameraRingEnabled) {
-                val camSweep = SweepGradient(cxCam, cyCam, colors, null)
-                camMatrix.setRotate((-edgeAngle * 1.5f) % 360f, cxCam, cyCam)
-                camSweep.setLocalMatrix(camMatrix)
-                camRingPaint.shader = camSweep
-                camRingPaint.strokeWidth = 3f + beat * 2f
-                camRingPaint.alpha = 245
-                canvas.drawCircle(cxCam, cyCam, camR, camRingPaint)
+            if (EdgeConfig.cameraRingEnabled && pillProgress < 0.05f) {
+                renderer.drawCameraRing(canvas, camX, camY, camR, colors, angle, level, 1f, unit)
+            }
+            if (pillProgress >= 0.05f) {
+                val isMusic = mode != MODE_ALERT
+                renderer.drawPill(
+                    canvas, camX, camY, camR, pillProgress, colors,
+                    if (isMusic) "Midnight Drive" else demoNames[demo],
+                    if (isMusic) "Demo Artist" else "New alert",
+                    isMusic, phase, level, 1f, w, unit
+                )
             }
 
-            // Center Mode Content
-            if (previewMode == 2) {
-                val miniWheelR = (EdgeConfig.chakraRadius * scaleFactor * 1.45f).coerceIn(34f, w * 0.36f)
+            if (mode == MODE_WHEEL) {
                 BhoochakramRenderer.drawWheel(
                     canvas = canvas,
                     cx = w / 2f,
                     cy = h * (EdgeConfig.chakraVerticalPct / 100f),
-                    chakraAngle = chakraAngle,
+                    chakraAngle = wheelAngle,
                     phase = phase,
                     alphaFactor = 1f,
                     batteryPercent = 85,
-                    overrideRadius = miniWheelR,
+                    overrideRadius = (EdgeConfig.chakraRadius * unit).coerceIn(16f, w * 0.36f),
                     labelText = EdgeConfig.chargingLabel
                 )
-            } else if (previewMode == 1) {
-                badgeTextPaint.textSize = 18f
-                badgeTextPaint.color = Color.WHITE
-                val label = if (EdgeConfig.appMatchedColors) {
-                    demoAppPackages[demoIdx].second
-                } else {
-                    "Custom Alert Glow"
-                }
-                canvas.drawText(label, w / 2f, h * 0.52f, badgeTextPaint)
             } else {
-                badgeTextPaint.textSize = 18f
-                badgeTextPaint.color = Color.parseColor("#94A3B8")
-                canvas.drawText("Music Beat Sync", w / 2f, h * 0.52f, badgeTextPaint)
+                captionPaint.textSize = w * 0.085f
+                val caption = when (mode) {
+                    MODE_ALERT -> "Alert Flash"
+                    MODE_PILL -> "Camera Pill"
+                    else -> "Music Beat"
+                }
+                canvas.drawText(caption, w / 2f, h * 0.53f, captionPaint)
             }
 
-            postInvalidateOnAnimation()
+            val elapsed = now - sweepStart
+            if (sweepStart > 0L && elapsed < 2000L) {
+                renderer.drawWakeSweep(
+                    canvas, w, h, colors, elapsed / 2000f,
+                    camX, camY, camR, corner, stroke, unit
+                )
+            }
+
+            canvas.drawRoundRect(body, corner, corner, framePaint)
+            postInvalidateDelayed(16L)
         }
     }
 }
