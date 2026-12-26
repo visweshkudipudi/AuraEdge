@@ -3,47 +3,84 @@ name: Build AuraEdge APK
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - 'icon.png'
+      - 'screenshots/**'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.KEYSTORE_BASE64 != '' }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.7'
+          cache-provider: basic
 
-      - name: Build Debug APK
-        run: gradle assembleDebug
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
 
-      - name: Prepare Release APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk AuraEdge-v3.5-b${{ github.run_number }}.apk
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
         with:
-          name: AuraEdge-v1-debug
+          name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
-      - name: Publish APK to GitHub Releases
-        uses: softprops/action-gh-release@v2
+      - name: Build and sign release APK
+        if: env.HAS_KEY == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          gradle assembleRelease --stacktrace
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/auraedge.jks"
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          APK="AuraEdge-v5.0-b${{ github.run_number }}.apk"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$RUNNER_TEMP/auraedge.jks" \
+            --ks-key-alias auraedge \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEYSTORE_PASSWORD \
+            --out "$APK" \
+            app/build/outputs/apk/release/app-release-unsigned.apk
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
+          rm "$RUNNER_TEMP/auraedge.jks"
+
+      - name: Publish to GitHub Releases
+        if: env.HAS_KEY == 'true' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: v3.5.${{ github.run_number }}
-          name: AuraEdge v3.5 (Build ${{ github.run_number }})
+          tag_name: v5.0.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: AuraEdge v5.0 (Build ${{ github.run_number }})
           body: |
-            Automated build of **AuraEdge** for Android.
-            - Download and install `AuraEdge-v3.5-b${{ github.run_number }}.apk` on Android 9+ devices.
-          files: AuraEdge-v3.5-b${{ github.run_number }}.apk
+            **AuraEdge v5.0** for Android 9 and newer.
+            Download `AuraEdge-v5.0-b${{ github.run_number }}.apk` below.
+            Upgrading from v3.5? Uninstall the old app once first (the signing key changed).
+          files: AuraEdge-v5.0-b${{ github.run_number }}.apk
+          fail_on_unmatched_files: true
+
+      - name: Explain skipped release
+        if: env.HAS_KEY != 'true'
+        run: echo "::warning::No signing key secret, so no GitHub Release was published."
